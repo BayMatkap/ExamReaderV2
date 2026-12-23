@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+project(scanner LANGUAGES CXX)
+find_package(OpenCV REQUIRED CONFIG)
+set(CORE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../core)
+add_library(scanner SHARED bridge.cpp ${CORE}/scanner.cpp)
+target_include_directories(scanner PRIVATE ${CORE})
+target_compile_features(scanner PRIVATE cxx_std_17)
+target_link_libraries(scanner PRIVATE OpenCV::opencv_java4)

@@ -1,0 +1,76 @@
+[
+  {
+    "case": "first",
+    "preview": "ok",
+    "final": "ok",
+    "python": true,
+    "mobile": true,
+    "max_px": 0.0
+  },
+  {
+    "case": "rotated",
+    "preview": "ok",
+    "final": "ok",
+    "python": true,
+    "mobile": true,
+    "max_px": 0.0
+  },
+  {
+    "case": "inverted",
+    "preview": "ok",
+    "final": "ok",
+    "python": true,
+    "mobile": true,
+    "max_px": 0.0
+  },
+  {
+    "case": "wrong",
+    "preview": "ok",
+    "final": "mismatch",
+    "python": false,
+    "mobile": false
+  },
+  {
+    "case": "similar",
+    "preview": "ok",
+    "final": "mismatch",
+    "python": true,
+    "mobile": false
+  },
+  {
+    "case": "clipped",
+    "preview": "corners",
+    "final": "corners",
+    "python": false,
+    "mobile": false
+  },
+  {
+    "case": "blur",
+    "preview": "blur",
+    "final": "blur",
+    "python": false,
+    "mobile": false
+  },
+  {
+    "case": "shadow",
+    "preview": "shadow",
+    "final": "shadow",
+    "python": false,
+    "mobile": false
+  },
+  {
+    "case": "contrast",
+    "preview": "contrast",
+    "final": "contrast",
+    "python": false,
+    "mobile": false
+  },
+  {
+    "case": "second",
+    "preview": "ok",
+    "final": "ok",
+    "python": true,
+    "mobile": true,
+    "max_px": 0.0
+  }
+]

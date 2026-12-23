@@ -1,0 +1,9 @@
+run,platform,airplane_mode,expected_page,fixture,mode,preview,validation,teacher,ms
+baseline,android14_emulator,true,1,first,auto,ok,ok,accepted,1281
+baseline,android14_emulator,true,2,student2,manual,ok,ok,accepted,1263
+retake,android14_emulator,true,1,blank2,auto,ok,mismatch,rejected,1265
+retake,android14_emulator,true,1,blur,manual,blur,blur,rejected,1009
+retake,android14_emulator,true,1,shadow,manual,shadow,shadow,rejected,932
+retake,android14_emulator,true,1,contrast,manual,blur,blur,rejected,896
+retake,android14_emulator,true,1,clipped,manual,corners,corners,rejected,897
+recovery,android14_emulator,true,1,first,auto,ok,ok,accepted,1313

@@ -1,0 +1,34 @@
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+react { autolinkLibrariesWithApp() }
+
+android {
+    ndkVersion rootProject.ext.ndkVersion
+    compileSdk rootProject.ext.compileSdkVersion
+    namespace "com.examreader"
+    defaultConfig {
+        applicationId "com.examreader"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 9
+        versionName "0.1.8"
+        ndk { abiFilters (*project.property("reactNativeArchitectures").split(",")) }
+        externalNativeBuild { cmake { arguments "-DANDROID_STL=c++_shared" } }
+    }
+    buildFeatures { prefab true }
+    externalNativeBuild { cmake { path "src/main/cpp/CMakeLists.txt"; version "3.22.1" } }
+    packagingOptions { jniLibs { pickFirsts += ["**/libc++_shared.so"] } }
+    // Local pilot only. Keep the JS bundle in the APK even without Metro.
+    buildTypes { release { signingConfig signingConfigs.debug } }
+}
+
+dependencies {
+    implementation("com.facebook.react:react-android")
+    implementation("com.facebook.react:hermes-android")
+    implementation("androidx.camera:camera-core:1.5.0-alpha03")
+    implementation("androidx.camera:camera-view:1.5.0-alpha03")
+    implementation("org.opencv:opencv:4.12.0")
+}
+

@@ -1,0 +1,10 @@
+node_modules/
+.gradle/
+.cxx/
+build/
+local.properties
+*.keystore
+*.tgz
+*.apk
+__pycache__/
+pilot/
