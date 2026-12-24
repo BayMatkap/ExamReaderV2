@@ -33,7 +33,40 @@ export const defaults: AISettings = {
   readEffort: 'low', gradeEffort: 'medium',
 };
 export type Rubric = { answer: string; max: number };
-export type Reading = { status: 'read' | 'blank' | 'uncertain'; text: string };
+export type Reading = {
+  status: 'read' | 'blank' | 'uncertain' | 'unreadable';
+  text: string;
+  gradingText?: string;
+  model_confidence?: number;
+  doubts?: {excerpt: string; reason: string}[];
+};
+const unreadable = '[OKUNAMADI]';
+export function normalizeReading(value: Reading): Reading {
+  if (!value || !['read','blank','uncertain','unreadable'].includes(value.status) ||
+      typeof value.text !== 'string' || value.text.length > 8000 ||
+      (value.status === 'blank' ? !!value.text.trim() : !value.text.trim()))
+    throw new Error('Model geçerli bir okuma sonucu döndürmedi.');
+  const confidence = value.model_confidence;
+  const model_confidence = typeof confidence === 'number' && confidence >= 0 && confidence <= 1
+    ? confidence : undefined;
+  const drafts = Array.isArray(value.doubts) ? value.doubts.slice(0,100) : [];
+  const text = value.text;
+  const markings = /⟦[^⟦⟧\r\n]+⟧/gu;
+  const gradingText = text.replace(markings,unreadable);
+  const marked = gradingText !== text || text.includes(unreadable);
+  const balanced = !/[⟦⟧]/u.test(gradingText);
+  const doubts = drafts.filter(doubt => doubt && typeof doubt.excerpt === 'string' &&
+    !!doubt.excerpt.trim() && typeof doubt.reason === 'string').map(doubt => ({
+      excerpt:doubt.excerpt.slice(0,300),reason:doubt.reason.slice(0,300),
+    }));
+  const located = drafts.length === doubts.length && drafts.every(doubt =>
+    (doubt.excerpt === unreadable || /^⟦[^⟦⟧\r\n]+⟧$/u.test(doubt.excerpt)) && text.includes(doubt.excerpt));
+  if (value.status === 'blank' && !drafts.length) return {status:'blank',text:'',model_confidence,doubts:[]};
+  if (!balanced || !located || value.status === 'unreadable' ||
+      (value.status === 'uncertain' && !marked) || !gradingText.replaceAll(unreadable,'').trim())
+    return {status:'unreadable',text,model_confidence,doubts};
+  return {status:marked ? 'uncertain' : 'read',text,gradingText,model_confidence,doubts};
+}
 export type QuestionResult = Reading & {
   id: string; source: string; rubric?: Rubric; score: number | null; note: string;
   readProfile?: string;

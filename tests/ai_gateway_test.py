@@ -101,6 +101,11 @@ class GatewayTest(unittest.TestCase):
             self.assertEqual(upstream("antigravity",body,send,antigravity=cli)["text"],"4")
             self.assertEqual(observed[:2],["gemini-4-hydrogen","low"])
             self.assertEqual(observed[3:],[ "image/jpeg",image ])
+            partial = request_body("grade",{"provider":"chat","model":DEPLOY_MODEL,
+                "effort":"default","answer":"4","max":5,"text":"[OKUNAMADI] sonuç 4","status":"uncertain"})
+            content = json.loads(partial["input"][0]["content"][0]["text"])
+            self.assertEqual(content["student_answer"],{"text":"[OKUNAMADI] sonuç 4","status":"uncertain"})
+            self.assertIn("could change the points",partial["instructions"])
             with self.assertRaises(ValueError):
                 request_body("grade",{"provider":"antigravity","model":"gemini-helium","effort":"low"})
 

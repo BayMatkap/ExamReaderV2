@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { questionsFor, scoreProposal } from '../src/ai.ts';
+import { normalizeReading, questionsFor, scoreProposal } from '../src/ai.ts';
 
 test('only accepted, complete crops from the marked template enter the AI queue', () => {
   const page = {decision:'accepted',status:'ok',aligned:'scan',pageMatrix:Array(9).fill(1),crops:['q1']};
@@ -17,4 +17,15 @@ test('scores are bounded by the answer key and review results have no score', ()
   for (const score of [-1,6,Infinity,NaN,"4",null])
     assert.equal(scoreProposal(score,5,false),null);
   assert.equal(scoreProposal(3,5,true),null);
+});
+test('doubtful text is masked while legible evidence and confidence are retained', () => {
+  const reading = normalizeReading({status:'uncertain',text:'Bir örnek ve ⟦bir⟧ başka örnek; bir kent.',
+    model_confidence:.8,doubts:[{excerpt:'⟦bir⟧',reason:'Belirsiz'}]});
+  assert.equal(reading.text,'Bir örnek ve ⟦bir⟧ başka örnek; bir kent.');
+  assert.equal(reading.gradingText,'Bir örnek ve [OKUNAMADI] başka örnek; bir kent.');
+  assert.equal(reading.status,'uncertain');
+  assert.equal(reading.model_confidence,.8);
+  assert.equal(normalizeReading({status:'uncertain',text:'Tahmin'}).status,'unreadable');
+  assert.equal(normalizeReading({status:'uncertain',text:'Küçük ⟦işaret'}).gradingText,undefined);
+  assert.equal(normalizeReading({status:'read',text:'[OKUNAMADI]'}).status,'unreadable');
 });

@@ -19,7 +19,7 @@ import { Attempt, Book, addAttempt, decide, stats, markRow } from './model';
 import { Button, Header, hint, s } from './ui';
 import Svg, { Polygon, Rect } from 'react-native-svg';
 import { AiSettings, AnswerKey, errorMessage, gateway } from './AiScreens';
-import { questionsFor, scoreProposal } from './ai';
+import { normalizeReading, questionsFor, scoreProposal } from './ai';
 import type { QuestionResult, Reading } from './ai';
 
 const local = NativeModules.Scanner;
@@ -331,8 +331,8 @@ export default function App() {
       const jobs = questionsFor(work.pages,blank.pages);
       const settings = JSON.parse(await gateway.load());
       if (!settings.url || !settings.hasKey) throw new Error('Ana menüden yapay zekâ bağlantısını ayarlayın.');
-      const readProfile = JSON.stringify([settings.url,settings.readProvider,settings.readModel,settings.readEffort]);
-      const gradeProfile = JSON.stringify([settings.url,settings.gradeProvider,settings.gradeModel,settings.gradeEffort]);
+      const readProfile = JSON.stringify([3,settings.url,settings.readProvider,settings.readModel,settings.readEffort]);
+      const gradeProfile = JSON.stringify([3,settings.url,settings.gradeProvider,settings.gradeModel,settings.gradeEffort]);
       if (!current.saved) await checkpoint({...current,saved:true});
       for (const [index,job] of jobs.entries()) {
         setProgress(`${index+1}/${jobs.length} · ${job.id}`);
@@ -341,20 +341,17 @@ export default function App() {
         const sameSource = previous?.source === job.source && previous.readProfile === readProfile;
         if (sameSource && previous.gradeProfile === gradeProfile && previous.score !== null && rubric &&
             previous.rubric?.max === rubric.max && previous.rubric.answer === rubric.answer) continue;
-        const reading: Reading = sameSource && previous.status !== 'uncertain'
-          ? {status:previous.status,text:previous.text}
-          : JSON.parse(await gateway.request('read','{}',job.source));
-        if (!['read','blank','uncertain'].includes(reading.status) || typeof reading.text !== 'string' ||
-            reading.text.length > 8000 || (reading.status === 'read' && !reading.text.trim()))
-          throw new Error('Model geçerli bir okuma sonucu döndürmedi.');
-        const result: QuestionResult = {...job,status:reading.status,text:reading.text,rubric,score:null,readProfile,
-          note: reading.status === 'uncertain' ? 'Okuma belirsiz. Öğretmen incelemesi gerekli.'
+        const reading: Reading = sameSource && previous.status !== 'unreadable'
+          ? normalizeReading(previous)
+          : normalizeReading(JSON.parse(await gateway.request('read','{}',job.source)));
+        const result: QuestionResult = {...job,...reading,rubric,score:null,readProfile,
+          note: reading.status === 'unreadable' ? 'Puanlama için yeterli metin okunamadı.'
             : !rubric ? 'Cevap anahtarı eksik.' : 'Puanlama bekleniyor.'};
         await checkpoint({...current, aiResults:{...current.aiResults,[job.id]:result}});
-        if (rubric && reading.status !== 'uncertain') {
+        if (rubric && reading.status !== 'unreadable') {
           const proposal = reading.status === 'blank'
             ? {score:0,review:false,note:'Cevap boş.'}
-            : JSON.parse(await gateway.request('grade',JSON.stringify({...rubric,text:reading.text}), ''));
+            : JSON.parse(await gateway.request('grade',JSON.stringify({...rubric,text:reading.gradingText,status:reading.status}), ''));
           const graded = {...result,gradeProfile,score:scoreProposal(proposal.score,rubric.max,proposal.review),
             note: typeof proposal.note === 'string' && proposal.note.trim()
               ? proposal.note.slice(0,1500) : 'Öğretmen incelemesi gerekli.'};
@@ -507,6 +504,12 @@ export default function App() {
                   <Text style={s.heading}>{result.id} · {current && result.score !== null
                     ? `${result.score}/${rubric.max} öneri` : 'İnceleme gerekli'}</Text>
                   {!!result.text && <Text style={s.body}>{result.text}</Text>}
+                  {result.model_confidence !== undefined && <Text style={s.tag}>
+                    Modelin okuma güveni %{Math.round(result.model_confidence*100)}
+                  </Text>}
+                  {!!result.doubts?.length && <Text style={s.tag}>
+                    {result.doubts.map(doubt => doubt.reason).join(' · ')}
+                  </Text>}
                   <Text style={s.tag}>{result.rubric && !current ? 'Cevap anahtarı değişti. Yeniden değerlendirin.' : result.note}</Text>
                 </View>;
               })}
