@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+    <!-- GECICI TEST: Yerel API testi icin gecici olarak kaldirildi
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove"/>
+    -->
 </manifest>

@@ -12,8 +12,8 @@ android {
         applicationId "com.examreader"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 9
-        versionName "0.1.8"
+        versionCode 12
+        versionName "0.1.11"
         ndk { abiFilters (*project.property("reactNativeArchitectures").split(",")) }
         externalNativeBuild { cmake { arguments "-DANDROID_STL=c++_shared" } }
     }
@@ -27,6 +27,9 @@ android {
 dependencies {
     implementation("com.facebook.react:react-android")
     implementation("com.facebook.react:hermes-android")
+    // Google ML Kit Document Scanner API (minSdk 21+, Play Services üzerinden dinamik modül)
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
+    // Eski (devre dışı bırakılmış) VisionCamera + OpenCV tarayıcı bağımlılıkları (geri dönüş için tutuluyor)
     implementation("androidx.camera:camera-core:1.5.0-alpha03")
     implementation("androidx.camera:camera-view:1.5.0-alpha03")
     implementation("org.opencv:opencv:4.12.0")

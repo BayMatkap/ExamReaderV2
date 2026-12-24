@@ -1,3 +1,5 @@
+import type { QuestionResult, Rubric } from './ai';
+
 export type Probe = {
   status: string;
   corners: number[];
@@ -8,6 +10,7 @@ export type Probe = {
   sharpness: number;
 };
 export type Attempt = {
+  sourceUri?: string;
   original: string;
   aligned?: string;
   reference?: string;
@@ -44,6 +47,8 @@ export type Book = {
   saved: boolean;
   pages: Attempt[];
   history: Attempt[];
+  answerKey?: Record<string, Rubric>;
+  aiResults?: Record<string, QuestionResult>;
 };
 
 export function addAttempt(book: Book, attempt: Attempt, template?: Book): Book {

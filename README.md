@@ -1,6 +1,31 @@
 # ExamReader · Android tarama prototipi
 
-Kamera ve sayfa arşivi telefonda çalışır. Release APK, JavaScript paketini içerir ve internet izni istemez. Pilot için yerel debug anahtarıyla imzalanır. Gerçek öğrenci verisi kullanmayın. OCR, puanlama ve iOS entegrasyonu kapsam dışındadır.
+## Yapay zekâ bağlantısı
+
+Onaylı soru kırpımlarından çevrimiçi okuma ve öğretmen için puan önerisi alınabilir. Kamera ve hizalama yerelde çalışır. **Yapay zekâ ayarları** ekranında HTTPS adresini, sunucu erişim anahtarını ve her aşama için sağlayıcı, model ve akıl yürütme düzeyini seçin. Yeni kurulumda okuma için Gemini Helium, puanlama için Gemini 4 Hydrogen seçilidir. Önceki OpenAI ayarları açıldığında korunur.
+
+Sunucu mobil erişim anahtarını `EXAMREADER_GATEWAY_KEY` ortam değişkeninden alır. En az 32 karakterlik ayrı bir değer kullanın. Telefondaki alan mobil anahtarı kabul eder ve Android Keystore ile şifreli saklar.
+
+| Sağlayıcı | Aşama | Sunucu ayarı |
+|---|---|---|
+| Gemini API | Okuma ve puanlama | `GEMINI_API_KEY`. Gemini 4 Hydrogen `gemini-4-hydrogen`, Gemini Helium `gemini-helium` kimliğini kullanır. |
+| OpenAI uyumlu Chat Completions | Okuma ve puanlama | Varsayılan Deploy uç noktasında `DEPLOY_API_KEY`. Diğer uç noktalarda `CHAT_COMPATIBLE_BASE_URL`, `CHAT_COMPATIBLE_API_KEY` ve virgülle ayrılmış `CHAT_COMPATIBLE_MODELS`. Okumada model görüntü kabul etmeli. Özel akıl yürütme alanını kabul etmeyen uç noktada **Sağlayıcı varsayılanı** seçin. |
+| OpenAI Responses | Okuma ve puanlama | `OPENAI_API_KEY` |
+| Antigravity CLI | Okuma | Sunucuda masaüstü ExamReader paketi, `agy` ve `agy login` oturumu gerekir. Sunucuyu masaüstü projenin Python ortamında, `PYTHONPATH` içinde masaüstü `src` diziniyle ve `--antigravity` seçeneğiyle açın. |
+
+```powershell
+python tools/ai_gateway.py --host 127.0.0.1 --port 8090
+```
+
+Bu komutta yerel portu bir HTTPS ters vekil üzerinden `/v1/` yollarıyla yayınlayın. TLS doğrudan sunucuda da `--cert` ve `--cert-key` seçenekleriyle açılabilir. Telefona güvenilir TLS sertifikası kullanan adresi girin. **Kaydet ve bağlantıyı test et** sunucuyu ve mobil anahtarı sınar.
+
+1. Boş şablonu çekerken soru başlıklarını işaretleyin. Şablonu kaydedip **Cevap anahtarı** ekranında beklenen cevabı, varsa kısmi puan ölçütlerini ve sorunun tam puanını girin.
+2. Öğrenci sayfalarının hizalamasını ve kırpımlarını onaylayın. **Tamamla ve yapay zekâ ile değerlendir** seçeneğinde gönderimi onaylayın.
+3. Çalışmada okunan metinleri ve önerilen puanları inceleyin. Belirsiz okuma, eksik cevap anahtarı veya geçersiz puan öğretmen incelemesine kalır. Bağlantı kesilirse tamamlanan sonuçlar saklanır. **Yapay zekâ ile değerlendir** ile devam edin. Eski işaretsiz şablonlara soru kırpımı oluşturmak için soru başlıkları işaretli yeni bir şablon kullanın.
+
+Okuma yalnızca ilgili soru kırpımını gönderir. Puanlama isteği metin ile öğretmenin ölçütünü içerir. Sahte sağlayıcı yanıtlarıyla istek biçimlerini sınamak için `python -B tests/ai_gateway_test.py` kullanın.
+
+Tarama ve sayfa arşivi telefonda çalışır. Release APK, JavaScript paketini içerir ve pilot için yerel debug anahtarıyla imzalanır. Internet izni yapay zekâ sunucusuna erişim için kullanılır. Pilot denemelerde anonim kâğıt kullanın.
 
 ## Kullanım
 

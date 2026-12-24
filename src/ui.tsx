@@ -26,6 +26,7 @@ export const hint: Record<string, string> = {
   still: 'Telefonu sabit tutun',
   ok: 'Çekime hazır',
   saving: 'Fotoğraf kontrol ediliyor…',
+  mlkit: 'Google ML Kit Belge Tarayıcı',
 };
 export function Button({
   label,

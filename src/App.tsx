@@ -18,6 +18,9 @@ import { Capture } from './Capture';
 import { Attempt, Book, addAttempt, decide, stats, markRow } from './model';
 import { Button, Header, hint, s } from './ui';
 import Svg, { Polygon, Rect } from 'react-native-svg';
+import { AiSettings, AnswerKey, errorMessage, gateway } from './AiScreens';
+import { questionsFor, scoreProposal } from './ai';
+import type { QuestionResult, Reading } from './ai';
 
 const local = NativeModules.Scanner;
 const uri = (path: string) => ({ uri: 'file://' + path });
@@ -149,16 +152,19 @@ function Shelf({
   books,
   open,
   create,
+  ai,
 }: {
   books: Book[];
   open: (id: string) => void;
   create: (title: string) => void;
+  ai: () => void;
 }) {
   const [title, setTitle] = useState('');
   return (
     <>
-      <Header tag={`ÇEVRİMDIŞI  ·  ${local.version}`} title="ExamReader" />
+      <Header tag={`MOBİL TARAMA  ·  ${local.version}`} title="ExamReader" />
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
+        <Button label="Yapay zekâ ayarları" muted onPress={ai} />
         <View style={s.card}>
           <Text style={s.heading}>Yeni sınav</Text>
           <Text style={s.body}>
@@ -250,6 +256,9 @@ export default function App() {
   const [target, aim] = useState<number>();
   const [error, setError] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [panel, setPanel] = useState<'ai' | 'key'>();
+  const [progress, setProgress] = useState('');
+  const runningAi = useRef(false);
   const writing = useRef(false);
   const book = books?.find((b) => b.id === id);
   const template = books?.find((b) => b.id === book?.template);
@@ -267,6 +276,8 @@ export default function App() {
   }
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (runningAi.current) return true;
+      if (panel) { setPanel(undefined); return true; }
       if (!book) return false;
       if (!writing.current && target === undefined) back();
       return true;
@@ -275,7 +286,7 @@ export default function App() {
   });
 
   async function save(next: Book, after?: () => void) {
-    if (!books || writing.current) return;
+    if (!books || writing.current || runningAi.current) return;
     writing.current = true;
     setSaving(true);
     const updated = [next, ...books.filter((b) => b.id !== next.id)];
@@ -303,6 +314,67 @@ export default function App() {
     });
   }
 
+  async function runAi(work: Book, blank: Book) {
+    if (!books || runningAi.current || writing.current) return;
+    runningAi.current = true;
+    setProgress('Onaylı soru kırpımları denetleniyor…');
+    let current = work;
+    let archive = books;
+    async function checkpoint(next: Book) {
+      const updated = archive.map(item => item.id === next.id ? next : item);
+      await local.save(JSON.stringify(updated));
+      archive = updated;
+      current = next;
+      setBooks(updated);
+    }
+    try {
+      const jobs = questionsFor(work.pages,blank.pages);
+      const settings = JSON.parse(await gateway.load());
+      if (!settings.url || !settings.hasKey) throw new Error('Ana menüden yapay zekâ bağlantısını ayarlayın.');
+      const readProfile = JSON.stringify([settings.url,settings.readProvider,settings.readModel,settings.readEffort]);
+      const gradeProfile = JSON.stringify([settings.url,settings.gradeProvider,settings.gradeModel,settings.gradeEffort]);
+      if (!current.saved) await checkpoint({...current,saved:true});
+      for (const [index,job] of jobs.entries()) {
+        setProgress(`${index+1}/${jobs.length} · ${job.id}`);
+        const rubric = blank.answerKey?.[job.id];
+        const previous = current.aiResults?.[job.id];
+        const sameSource = previous?.source === job.source && previous.readProfile === readProfile;
+        if (sameSource && previous.gradeProfile === gradeProfile && previous.score !== null && rubric &&
+            previous.rubric?.max === rubric.max && previous.rubric.answer === rubric.answer) continue;
+        const reading: Reading = sameSource && previous.status !== 'uncertain'
+          ? {status:previous.status,text:previous.text}
+          : JSON.parse(await gateway.request('read','{}',job.source));
+        if (!['read','blank','uncertain'].includes(reading.status) || typeof reading.text !== 'string' ||
+            reading.text.length > 8000 || (reading.status === 'read' && !reading.text.trim()))
+          throw new Error('Model geçerli bir okuma sonucu döndürmedi.');
+        const result: QuestionResult = {...job,status:reading.status,text:reading.text,rubric,score:null,readProfile,
+          note: reading.status === 'uncertain' ? 'Okuma belirsiz. Öğretmen incelemesi gerekli.'
+            : !rubric ? 'Cevap anahtarı eksik.' : 'Puanlama bekleniyor.'};
+        await checkpoint({...current, aiResults:{...current.aiResults,[job.id]:result}});
+        if (rubric && reading.status !== 'uncertain') {
+          const proposal = reading.status === 'blank'
+            ? {score:0,review:false,note:'Cevap boş.'}
+            : JSON.parse(await gateway.request('grade',JSON.stringify({...rubric,text:reading.text}), ''));
+          const graded = {...result,gradeProfile,score:scoreProposal(proposal.score,rubric.max,proposal.review),
+            note: typeof proposal.note === 'string' && proposal.note.trim()
+              ? proposal.note.slice(0,1500) : 'Öğretmen incelemesi gerekli.'};
+          await checkpoint({...current,aiResults:{...current.aiResults,[job.id]:graded}});
+        }
+      }
+    } catch (error) {
+      Alert.alert('Yapay zekâ işlemi durdu',errorMessage(error));
+    } finally {
+      setProgress('');
+      runningAi.current = false;
+    }
+  }
+
+  function askAi(work: Book, blank: Book) {
+    Alert.alert('Yapay zekâ ile değerlendir',
+      'Onaylanmış soru kırpımları ve cevap anahtarı, okuma ve puan önerisi için ayarladığınız sunucuya gönderilir.',
+      [{text:'Vazgeç',style:'cancel'},{text:'Gönder ve değerlendir',onPress:() => void runAi(work,blank)}]);
+  }
+
   function render() {
     if (error)
       return (
@@ -312,7 +384,10 @@ export default function App() {
         </View>
       );
     if (!books) return <ActivityIndicator style={s.fill} />;
-    if (!book) return <Shelf books={books} open={open} create={create} />;
+    if (panel === 'ai') return <AiSettings back={() => setPanel(undefined)} />;
+    if (panel === 'key' && book) return <AnswerKey book={book} back={() => setPanel(undefined)}
+      save={answerKey => { void save({...book,answerKey},() => setPanel(undefined)); }} />;
+    if (!book) return <Shelf books={books} open={open} create={create} ai={() => setPanel('ai')} />;
     if (target !== undefined)
       return (
         <Capture
@@ -396,10 +471,14 @@ export default function App() {
                   onPress={() => save({ ...book, saved: true })}
                 />
               )}
+              {template && !more && (
+                <Button muted label="Tamamla ve yapay zekâ ile değerlendir" onPress={() => askAi(book,template)} />
+              )}
             </>
           )}
           {book.saved && !template && (
             <>
+              <Button muted label="Cevap anahtarı" onPress={() => setPanel('key')} />
               <Button
                 label="+   Öğrenci kâğıdı tara"
                 onPress={() => create('Çalışma ' + (students.length + 1), id)}
@@ -413,6 +492,25 @@ export default function App() {
                 </Pressable>
               ))}
             </>
+          )}
+          {book.saved && template && (
+            <View style={s.card}>
+              <Text style={s.heading}>Okuma ve puan önerileri</Text>
+              <Button label="Yapay zekâ ile değerlendir" disabled={!!progress} onPress={() => askAi(book,template)} />
+              {!!progress && <Text style={s.body} accessibilityLiveRegion="polite">{progress}</Text>}
+              {Object.values(book.aiResults || {}).filter(result => book.pages.some(
+                page => page.crops?.includes(result.source))).map(result => {
+                const rubric = template.answerKey?.[result.id];
+                const current = rubric && result.rubric &&
+                  rubric.max === result.rubric.max && rubric.answer === result.rubric.answer;
+                return <View key={result.id} style={{gap:4}}>
+                  <Text style={s.heading}>{result.id} · {current && result.score !== null
+                    ? `${result.score}/${rubric.max} öneri` : 'İnceleme gerekli'}</Text>
+                  {!!result.text && <Text style={s.body}>{result.text}</Text>}
+                  <Text style={s.tag}>{result.rubric && !current ? 'Cevap anahtarı değişti. Yeniden değerlendirin.' : result.note}</Text>
+                </View>;
+              })}
+            </View>
           )}
           {book.history.length > 0 && <Summary book={book} />}
           {next > 0 && <Text style={s.section}>KAYITLI SAYFALAR</Text>}
@@ -445,7 +543,7 @@ export default function App() {
     );
   }
   return (
-    <View style={s.screen} pointerEvents={saving ? 'none' : 'auto'}>
+    <View style={s.screen} pointerEvents={saving || !!progress ? 'none' : 'auto'}>
       <StatusBar barStyle="dark-content" backgroundColor="#F3F6F4" />
       {render()}
       {saving && <ActivityIndicator style={StyleSheet.absoluteFill} />}

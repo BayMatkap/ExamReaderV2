@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
       android:name=".MainApplication"
@@ -8,6 +9,8 @@
       android:icon="@drawable/ic_exam"
       android:roundIcon="@drawable/ic_exam"
       android:allowBackup="false"
+      android:usesCleartextTraffic="false"
+      android:networkSecurityConfig="@xml/network_security"
       android:theme="@style/AppTheme"
       android:supportsRtl="true">
       <activity

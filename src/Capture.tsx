@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   AppState,
   DeviceEventEmitter,
   Linking,
   NativeModules,
+  Platform,
   Pressable,
   StyleSheet,
   Switch,
@@ -26,6 +28,10 @@ import { Button, s, hint } from './ui';
 
 declare const performance: { now(): number };
 
+// true: Google ML Kit Document Scanner API kullanılır; eski VisionCamera + OpenCV akışı devre dışıdır.
+// Geri dönüş için hem burada hem Scanner.kt içindeki USE_MLKIT_DOCUMENT_SCANNER bayrağı false yapılabilir.
+const USE_MLKIT_SCANNER = NativeModules.Scanner?.scannerEngine !== 'legacy';
+
 type Props = {
   page: number;
   blank?: Attempt;
@@ -33,7 +39,179 @@ type Props = {
   commit: (a: Attempt) => Promise<void>;
 };
 
+type ScannerErrorState = {
+  code: string;
+  title: string;
+  message: string;
+  retryable: boolean;
+};
+
+function describeScannerError(err: unknown): ScannerErrorState {
+  const e = err as { code?: string; message?: string } | undefined;
+  const code = e?.code || 'UNKNOWN';
+  const rawMessage = e?.message?.trim();
+
+  switch (code) {
+    case 'SCANNER_UNSUPPORTED':
+      return {
+        code,
+        title: 'Cihaz desteklenmiyor',
+        message:
+          rawMessage ||
+          "Bu cihaz Google ML Kit Belge Tarayıcı'yı desteklemiyor (en az 1,7 GB RAM ve güncel Google Play Hizmetleri gerekir).",
+        retryable: false,
+      };
+    case 'PLAY_SERVICES_UNAVAILABLE':
+    case 'PLAY_SERVICES_ERROR':
+      return {
+        code,
+        title: 'Google Play Hizmetleri gerekli',
+        message:
+          rawMessage ||
+          "Google Play Hizmetleri bu cihazda kullanılamıyor veya güncel değil. Güncelleyip tekrar deneyin.",
+        retryable: true,
+      };
+    case 'SCANNER_UNAVAILABLE':
+      return {
+        code,
+        title: 'Tarayıcı modülü hazır değil',
+        message:
+          rawMessage ||
+          'Tarayıcı modülü indirilemedi. İlk kullanımda internet bağlantınızı kontrol edip tekrar deneyin.',
+        retryable: true,
+      };
+    case 'LOCAL_IO':
+      return {
+        code,
+        title: 'Sayfa kaydedilemedi',
+        message:
+          rawMessage ||
+          'Taranan görüntü telefona kaydedilemedi. Depolama alanını kontrol edip tekrar deneyin.',
+        retryable: true,
+      };
+    default:
+      return {
+        code,
+        title: 'Tarama tamamlanamadı',
+        message:
+          rawMessage ||
+          'Belge tarayıcı başlatılırken bir hata oluştu. Lütfen tekrar deneyin.',
+        retryable: true,
+      };
+  }
+}
+
 export function Capture(props: Props) {
+  if (USE_MLKIT_SCANNER) {
+    return <MlKitCapture {...props} />;
+  }
+  return <LegacyCapture {...props} />;
+}
+
+function MlKitCapture(props: Props) {
+  const { page, blank } = props;
+  const propsRef = useRef(props);
+  propsRef.current = props;
+
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState<ScannerErrorState | null>(null);
+  const mounted = useRef(true);
+  const activeRun = useRef(false);
+
+  const launchScanner = useCallback(async () => {
+    if (activeRun.current) return;
+    if (Platform.OS !== 'android') {
+      setBusy(false);
+      setError({
+        code: 'PLATFORM_UNSUPPORTED',
+        title: 'Platform desteklenmiyor',
+        message:
+          'Google ML Kit Belge Tarayıcı yalnızca Android cihazlarda çalışır. iOS için VNDocumentCameraViewController (VisionKit) fallback entegrasyonu gerekir.',
+        retryable: false,
+      });
+      return;
+    }
+
+    activeRun.current = true;
+    setBusy(true);
+    setError(null);
+    const at = Date.now();
+    const start = performance.now();
+    const current = propsRef.current;
+
+    try {
+      const raw: string = await NativeModules.Scanner.scanDocument(
+        current.blank?.original || '',
+        current.blank?.starts || [],
+        1
+      );
+      if (!mounted.current) return;
+      const parsed = JSON.parse(raw);
+      if (parsed.cancelled || parsed.status === 'cancelled') {
+        propsRef.current.cancel();
+        return;
+      }
+      const result: Attempt = {
+        ...parsed,
+        page: current.page,
+        mode: 'auto',
+        preview: 'mlkit',
+        at,
+        width: parsed.width || parsed.imageWidth || 0,
+        height: parsed.height || parsed.imageHeight || 0,
+        ms: Math.round(performance.now() - start),
+      };
+      await propsRef.current.commit(result);
+    } catch (err) {
+      if (!mounted.current) return;
+      setError(describeScannerError(err));
+    } finally {
+      activeRun.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    void launchScanner();
+    return () => {
+      mounted.current = false;
+    };
+  }, [launchScanner, page]);
+
+  if (error) {
+    return (
+      <View style={s.center}>
+        <Text style={s.tag}>
+          {blank ? 'ÖĞRENCİ KÂĞIDI' : 'BOŞ ŞABLON'} · SAYFA {page + 1}
+        </Text>
+        <Text style={s.title}>{error.title}</Text>
+        <Text style={s.body}>{error.message}</Text>
+        {error.retryable && <Button label="Tekrar dene" onPress={() => void launchScanner()} />}
+        <Button muted label="Sayfalara dön" onPress={props.cancel} />
+      </View>
+    );
+  }
+
+  return (
+    <View style={s.center}>
+      <Text style={s.tag}>
+        {blank ? 'ÖĞRENCİ KÂĞIDI' : 'BOŞ ŞABLON'} · SAYFA {page + 1}
+      </Text>
+      <Text style={s.title}>Google ML Kit Tarayıcı</Text>
+      <Text style={s.body}>
+        Belge tarayıcı açılıyor. Kamerayla tarayabilir veya galeriden sayfa seçebilirsiniz.
+      </Text>
+      <ActivityIndicator size="large" color="#12635F" />
+      {!busy && <Button label="Tarayıcıyı aç" onPress={() => void launchScanner()} />}
+      <Button muted label="İptal" disabled={busy} onPress={props.cancel} />
+    </View>
+  );
+}
+
+// --- ESKİ TARAYICI (DEVRE DIŞI — YALNIZCA GERİ DÖNÜŞ İÇİN KORUNUYOR) ---
+
+function LegacyCapture(props: Props) {
   const { hasPermission, requestPermission } = useCameraPermission();
   const device = useCameraDevice('back');
   useEffect(() => {
