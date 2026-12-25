@@ -14,6 +14,7 @@ export const hint: Record<string, string> = {
   blur: 'Netleşmesi için telefonu sabit tutun',
   detail: 'Basılı ayrıntılar seçilemiyor',
   mismatch: 'Sayfa eşleşmedi. Sırayı ve netliği kontrol edin.',
+  wrongPage: 'Bu görüntü başka bir şablon sayfasıyla eşleşiyor. Sayfa sırasını kontrol edin.',
   pageOrder: 'Sayfa başka bir şablon sayfasıyla da eşleşiyor. Basılı sayfa numarasını ve sırayı kontrol edin.',
   duplicate: 'Aynı görüntü başka bir sayfada kullanıldı. Beklenen sayfayı yeniden çekin.',
   alignment: 'Hizalama güvenilir değil. Kâğıdı düzleştirip tüm kenarlarıyla tekrar çekin.',

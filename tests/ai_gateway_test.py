@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from ai_gateway import handler
 from ai_gateway import request_body
-from ai_providers import DEPLOY_MODEL, upstream
+from ai_providers import DEPLOY_MODEL, parse_json_object, upstream
 
 
 class GatewayTest(unittest.TestCase):
@@ -108,6 +108,8 @@ class GatewayTest(unittest.TestCase):
             self.assertIn("could change the points",partial["instructions"])
             with self.assertRaises(ValueError):
                 request_body("grade",{"provider":"antigravity","model":"gemini-helium","effort":"low"})
+            self.assertEqual(parse_json_object('```json\n{"status":"read","text":"4"}\n```')["text"],"4")
+            self.assertEqual(parse_json_object('Sonuç:\n{"score":5,"review":false,"note":"ok"}')["score"],5)
 
 
 if __name__ == "__main__":

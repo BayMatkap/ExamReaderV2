@@ -1,6 +1,7 @@
 """Provider transport for the ExamReader gateway."""
 import json
 import os
+import re
 import urllib.request
 from urllib.parse import urlsplit
 
@@ -53,6 +54,23 @@ def validate_profile(stage, provider, model, effort):
         raise ValueError("Unsupported provider, model or reasoning level")
 
 
+def parse_json_object(raw):
+    text = raw.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*([\s\S]*?)\s*```", text, re.IGNORECASE)
+    if fenced:
+        text = fenced.group(1).strip()
+    try:
+        reply = json.loads(text)
+    except ValueError:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            raise
+        reply = json.loads(text[start : end + 1])
+    if not isinstance(reply, dict):
+        raise ValueError("Expected JSON object")
+    return reply
+
+
 def read_response(result, provider):
     if provider == "responses":
         if result.get("status") != "completed":
@@ -70,10 +88,7 @@ def read_response(result, provider):
         if choice.get("finish_reason") != "stop":
             raise ValueError("Incomplete Chat response")
         text = choice["message"]["content"]
-    reply = json.loads(text)
-    if not isinstance(reply, dict):
-        raise ValueError("Expected JSON object")
-    return reply
+    return parse_json_object(text)
 
 
 def upstream(provider, body, send=http_json, antigravity=None):
@@ -135,10 +150,7 @@ def load_antigravity():
         try:
             reply = _run(model,[{"type":"text","text":instructions},
                                {"type":"image","mimeType":mime,"data":encoded}],90,effort)
-            result = json.loads(reply.raw)
+            return parse_json_object(reply.raw)
         except ProviderFailure as error:
-            raise ValueError("Antigravity failed") from error
-        if not isinstance(result, dict):
-            raise ValueError("Expected JSON object")
-        return result
+            raise ValueError(f"Antigravity failed: {error}") from error
     return read

@@ -517,15 +517,19 @@ struct Page {
     Result result;
     Mat image, transform, descriptors;
     std::vector<KeyPoint> points;
-    explicit Page(const Mat& color, const Mat& mask=Mat(), bool croppedScan=false) {
+    bool cropped = false;
+    explicit Page(const Mat& color, const Mat& mask=Mat(), bool croppedScan=false)
+        : cropped(croppedScan) {
         Mat gray;
         cvtColor(color,gray,COLOR_BGR2GRAY);
         if(croppedScan) {
             if(gray.cols<2 || gray.rows<2) { result.status="file"; return; }
             result.status="ok";
             result.corners={{0,0},{float(gray.cols-1),0},{float(gray.cols-1),float(gray.rows-1)},{0,float(gray.rows-1)}};
-            transform=getPerspectiveTransform(result.corners,corners);
-            warpPerspective(gray,image,transform,size);
+            const double sx=double(size.width)/gray.cols, sy=double(size.height)/gray.rows;
+            transform=(Mat_<double>(3,3)<<sx,0,.5*(sx-1), 0,sy,.5*(sy-1), 0,0,1);
+            resize(gray,image,size,0,0,
+                   (gray.cols>size.width || gray.rows>size.height)?INTER_AREA:INTER_LINEAR);
         } else {
             result=detect(gray,false);
             image=rectify(gray,result,false,transform);
@@ -647,14 +651,26 @@ static void match(Page& src, const Page& dst, const Mat& mask) {
         displacement=std::min(displacement,worst);
     }
     r.displacement=displacement;
-    if(displacement>(strong?92:72)) { r.reason="boundary"; return; }
+    // ML Kit crops each sheet independently, so outer corners shift more than
+    // the paired detector while answerArea still enforces full content coverage.
+    const double maxDisplacement=(src.cropped && dst.cropped) ? (strong ? 150 : 105) : (strong ? 92 : 72);
+    if(displacement>maxDisplacement) { r.reason="boundary"; return; }
     Mat aligned,paper,nearby;
     warpPerspective(src.image,aligned,residual,size);
     GaussianBlur(dst.image,paper,{41,41},0);
     // Require dark, locally distinct printed strokes on the blank.
-    // Faint background streaks should not be treated as mandatory print.
-    Mat printed=ink(dst.image)&mask&(paper>.65*percentile(dst.image,.9))&
-                (dst.image<.78*paper);
+    // Faint background streaks and ML Kit-enhanced bleed-through should not be
+    // treated as mandatory print when the page has strong ink-to-paper contrast.
+    const int p90=percentile(dst.image,.9);
+    const int darkInk=percentile(dst.image,.005);
+    Mat paperF, dstF;
+    paper.convertTo(paperF,CV_32F);
+    dst.image.convertTo(dstF,CV_32F);
+    Mat dynamicThresh=paperF-.50f*max(paperF-float(darkInk),0.f);
+    Mat cutoff=min(.78f*paperF,dynamicThresh);
+    Mat baseMask=ink(dst.image)&mask&(paper>.65*p90);
+    Mat printed=baseMask&(dstF<cutoff);
+    if(countNonZero(printed)<1200) printed=baseMask&(dst.image<.78*paper);
     dilate(ink(aligned),nearby,Mat::ones(5,5,CV_8U));
     if(countNonZero(printed)<600 || (!verifyPrint(printed,nearby,r) &&
        !(strong && r.overlap>=.93 && r.error90<=3.2))) {
@@ -885,7 +901,27 @@ Result processScanned(const std::string& path, const std::string& blank, const s
     const Page expected(reference,mask,true);
     if(expected.result.status!="ok") { result.status="template"; return result; }
     match(source,expected,mask);
-    if(result.status!="ok") return result;
+    if(result.status!="ok") {
+        // Distinguish a page scanned out of order from a genuine alignment failure
+        // by checking whether it cleanly matches another blank template page.
+        if(result.status=="mismatch" || result.status=="alignment") {
+            Page candidate=source;
+            for(const auto& other:otherBlanks) {
+                const Mat alternative=imread(other,IMREAD_COLOR);
+                if(alternative.empty()) continue;
+                const Page otherPage(alternative,mask,true);
+                if(otherPage.result.status!="ok") continue;
+                candidate.result=Result{};
+                match(candidate,otherPage,mask);
+                if(candidate.result.status=="ok") {
+                    result.status="mismatch";
+                    result.reason="wrongPage";
+                    return result;
+                }
+            }
+        }
+        return result;
+    }
 
     // A shared form layout can match several templates. Reject candidates
     // when another page has comparable print overlap and feature support.
@@ -909,10 +945,15 @@ Result processScanned(const std::string& path, const std::string& blank, const s
     const Mat toCanvas=getPerspectiveTransform(expected.result.corners,
         Quad{{0,0},{float(canvas.width-1),0},{float(canvas.width-1),float(canvas.height-1)},{0,float(canvas.height-1)}});
     result.pageMatrix=toCanvas*result.matrix;
+    // Match the physical content/answer margins checked by coversAnswerArea() so
+    // small ML Kit border crop differences do not reject complete pages, while
+    // truncated or clipped answer regions are still caught.
+    const float top=starts.empty()?.045f:std::min(.045f,std::max(.025f,float(starts.front())-.015f));
+    const float bottom=starts.empty()?.950f:std::min(.955f,std::max(.950f,float(starts.back())+.06f));
     Quad answerArea;
-    perspectiveTransform(Quad{{.045f*canvas.width,.035f*canvas.height},
-        {.955f*canvas.width,.035f*canvas.height},{.955f*canvas.width,.985f*canvas.height},
-        {.045f*canvas.width,.985f*canvas.height}},answerArea,result.pageMatrix.inv());
+    perspectiveTransform(Quad{{.085f*canvas.width,top*canvas.height},
+        {.915f*canvas.width,top*canvas.height},{.915f*canvas.width,bottom*canvas.height},
+        {.085f*canvas.width,bottom*canvas.height}},answerArea,result.pageMatrix.inv());
     const Rect2f bounds(0,0,color.cols,color.rows);
     if(!std::all_of(answerArea.begin(),answerArea.end(),[&](Point2f p){return bounds.contains(p);})) {
         result.status="alignment";

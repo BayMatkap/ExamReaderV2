@@ -8,6 +8,7 @@ import json
 import math
 import os
 import ssl
+import sys
 import urllib.error
 from ai_providers import chat_key, upstream, validate_profile, load_antigravity
 
@@ -146,8 +147,12 @@ def handler(token, transport=upstream, enabled=None):
                     return
                 result = transport(provider, body)
             except urllib.error.HTTPError as error:
+                sys.stderr.write(f"[ai_gateway] {stage} {provider}/{body.get('model')} ({body.get('reasoning',{}).get('effort')}) HTTP {error.code}\n")
+                sys.stderr.flush()
                 self.respond(429 if error.code == 429 else 502, {"error": "provider"})
-            except (OSError, ValueError, KeyError, TypeError, IndexError):
+            except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+                sys.stderr.write(f"[ai_gateway] {stage} {provider}/{body.get('model')} ({body.get('reasoning',{}).get('effort')}) {type(error).__name__}: {error}\n")
+                sys.stderr.flush()
                 self.respond(502, {"error": "provider"})
             else:
                 self.respond(200, result)

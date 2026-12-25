@@ -14,7 +14,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Capture, mlKitEnabled } from './Capture';
-import { Attempt, Book, addAttempt, addStudentScan, canReviewScan, cropsMatch, decide, stats, markRow, reviewExistingScan, studentPages, studentReady } from './model';
+import { Attempt, Book, addAttempt, addStudentScan, canReviewScan, cropsMatch, decide, effectiveStarts, manualCropsVerified, markRow, reviewExistingScan, stats, studentPages, studentReady, updateManualCrops } from './model';
 import { Button, Header, hint, s } from './ui';
 import Svg, { Polygon, Rect } from 'react-native-svg';
 import { AiSettings, AnswerKey, errorMessage, gateway } from './AiScreens';
@@ -29,89 +29,171 @@ function Review({
   blank,
   busy,
   editing = false,
+  cropCheck = false,
   resolve,
 }: {
   event: Attempt;
   blank?: Attempt;
   busy: boolean;
   editing?: boolean;
-  resolve: (decision: 'accepted' | 'incorrect' | 'retry', starts?: number[]) => void;
+  cropCheck?: boolean;
+  resolve: (decision: 'accepted' | 'incorrect' | 'retry', starts?: number[], crops?: string[]) => void;
 }) {
   const manual = event.status === 'review';
+  const expectedCount = blank?.starts?.length ?? 0;
+  const manualCropMode = !!blank && manual && expectedCount > 0;
   const [layer, setLayer] = useState(blank && !manual ? 1 : 0);
   const { height: h, width: w } = useWindowDimensions();
-  const [starts, setStarts] = useState<number[]>(event.starts ?? []);
+  const [starts, setStarts] = useState<number[]>(
+    !blank
+      ? (event.starts ?? [])
+      : manualCropMode
+      ? (event.starts?.length
+          ? event.starts
+          : event.cropStarts?.length
+          ? event.cropStarts
+          : (blank.starts ?? []))
+      : []
+  );
+  const [previewCrops, setPreviewCrops] = useState<{ key: string; paths: string[] } | null>(
+    manualCropMode && event.crops?.length === expectedCount && event.cropStarts?.length === expectedCount
+      ? { key: JSON.stringify(event.cropStarts), paths: event.crops }
+      : null
+  );
+  const [cropping, setCropping] = useState(false);
   const reference = event.reference || blank?.aligned || blank?.original;
-  const marking = !blank && layer === 0;
-  const aspect = !blank && event.preview === 'mlkit' && event.width > 0 && event.height > 0
+  const marking = (!blank || manualCropMode) && layer === 0;
+  const aspect = (!blank || manual) && event.preview === 'mlkit' && event.width > 0 && event.height > 0
     ? event.width / event.height : 2048 / 2896;
   const width = Math.min(w - 48, h * 0.69 * aspect);
   const height = width / aspect;
   const tabs = blank
-    ? [manual ? 'Tarama' : 'Hizalı', manual ? '' : 'Üst üste', 'Şablon', 'Orijinal', ...(event.reading ? ['Okuma'] : [])]
+    ? [
+        manual ? (manualCropMode ? 'Kırpım yerleri' : 'Tarama') : 'Hizalı',
+        manual ? '' : 'Üst üste',
+        'Şablon',
+        'Orijinal',
+        ...(manualCropMode ? ['Kırpım önizleme'] : event.reading ? ['Okuma'] : []),
+      ]
     : ['Düz sayfa', '', '', 'Orijinal'];
   if (__DEV__ && event.corners?.length === 8) tabs[5] = 'Kenarlar';
   if (__DEV__ && event.regions?.length) tabs[6] = 'Soru kutuları';
   const path =
     layer === 2 && reference
       ? reference
-      : layer === 4 && event.reading
+      : layer === 4 && !manualCropMode && event.reading
       ? event.reading
       : layer === 3 || layer === 5
       ? event.original
       : event.aligned || event.original;
   const sourceWidth = layer === 5 ? (event.imageWidth || event.width) : 2048;
   const sourceHeight = layer === 5 ? (event.imageHeight || event.height) : 2896;
+  const countMismatch = manualCropMode && starts.length !== expectedCount;
+
+  async function ensureCrops(rows: number[]) {
+    const key = JSON.stringify(rows);
+    if (previewCrops?.key === key && previewCrops.paths.length === rows.length) {
+      return previewCrops.paths;
+    }
+    setCropping(true);
+    try {
+      const paths: string[] = JSON.parse(await local.cropQuestions(event.aligned || event.original, rows));
+      setPreviewCrops({ key, paths });
+      return paths;
+    } finally {
+      setCropping(false);
+    }
+  }
+
+  async function selectLayer(i: number) {
+    setLayer(i);
+    if (i === 4 && manualCropMode && starts.length === expectedCount) {
+      try {
+        await ensureCrops(starts);
+      } catch {
+        Alert.alert('Kırpım oluşturulamadı', 'Soru başlangıçlarını kontrol edip tekrar deneyin.');
+      }
+    }
+  }
+
+  async function approve() {
+    if (manualCropMode) {
+      if (starts.length !== expectedCount) return;
+      try {
+        const crops = await ensureCrops(starts);
+        resolve('accepted', starts, crops);
+      } catch {
+        Alert.alert('Kırpım oluşturulamadı', 'Soru kırpımları hazırlanamadı. Lütfen tekrar deneyin.');
+      }
+      return;
+    }
+    resolve('accepted', starts);
+  }
+
+  const cropList = manualCropMode
+    ? (previewCrops?.key === JSON.stringify(starts) ? previewCrops.paths : undefined)
+    : event.crops;
+
   return (
     <ScrollView contentContainerStyle={s.content}>
       <Text style={s.heading}>
-        {event.page + 1}. sayfa · {blank ? 'Sayfayı kontrol edin' : 'Soru başlangıçlarını işaretleyin'}
+        {event.page + 1}. sayfa · {cropCheck ? 'Soru kırpımlarını kontrol edin' : blank ? 'Sayfayı kontrol edin' : 'Soru başlangıçlarını işaretleyin'}
       </Text>
       {!blank && <Text style={s.body}>
         Fotoğrafta her sorunun başladığı satıra bir kez dokunun. Numaralı çizgiye tekrar dokunarak kaldırabilirsiniz.
         {' '}{starts.length} soru işaretli.
       </Text>}
-      {manual && <Text style={s.warn}>
-        Otomatik hizalama doğrulanamadı. Şablona bakıp doğru sayfa olduğunu ve metnin okunabildiğini kontrol edin.
+      {manual && !cropCheck && <Text style={s.warn}>
+        Otomatik hizalama doğrulanamadı. Şablona bakıp doğru sayfa olduğunu, metnin okunabildiğini
+        {manualCropMode ? ' ve soru kırpımlarının yerini' : ''} kontrol edin.
       </Text>}
-      <Pressable
-        disabled={!marking}
-        onPress={(e) => {
-          const y = e.nativeEvent.locationY / height;
-          setStarts((rows) => markRow(rows, y));
-        }}
-        style={{ width, height, alignSelf: 'center' }}>
-        <Image resizeMode="contain" source={photoUri(path)} style={StyleSheet.absoluteFill} />
-        {layer === 1 && reference && (
-          <Image
-            resizeMode="contain"
-            source={photoUri(reference)}
-            style={[StyleSheet.absoluteFill, { opacity: 0.5 }]}
-          />
-        )}
-        {__DEV__ && (layer === 5 || layer === 6) && (
-          <Svg pointerEvents="none" style={StyleSheet.absoluteFill}
-            viewBox={`0 0 ${sourceWidth} ${sourceHeight}`}>
-            {layer === 5 && <Polygon points={event.corners?.join(' ')} fill="none"
-              stroke="#20D98E" strokeWidth={14} />}
-            {layer === 6 && event.regions?.map(([x,y,w,h], index) =>
-              <Rect key={index} x={x} y={y} width={w} height={h} fill="none"
-                stroke={index%2 ? '#D57200' : '#169565'} strokeWidth={10} />)}
-          </Svg>
-        )}
-        {marking && starts.map((y, index) => (
-          <View key={y} pointerEvents="none" style={{
-            position: 'absolute', left: 0, right: 0, top: y * height,
-            borderTopColor: '#07866D', borderTopWidth: 2
-          }}><Text style={{ alignSelf: 'flex-start', backgroundColor: '#12635F', color: '#fff' }}> {index + 1} </Text></View>
-        ))}
-      </Pressable>
+      {manualCropMode && <Text style={s.body}>
+        Yeşil çizgiler soru kırpımlarının başlangıcını gösterir. Gerekirse çizgiye dokunup kaldırarak yeni satıra dokunun
+        ve Kırpım önizleme sekmesinden kontrol edin. ({starts.length}/{expectedCount} soru)
+      </Text>}
+      {countMismatch && <Text style={s.warn}>
+        Şablonda {expectedCount} soru var. Onaylamadan önce {expectedCount} soru başlangıcı işaretli olmalıdır.
+      </Text>}
+      {!(layer === 4 && manualCropMode) && (
+        <Pressable
+          disabled={!marking}
+          onPress={(e) => {
+            const y = e.nativeEvent.locationY / height;
+            setStarts((rows) => markRow(rows, y));
+          }}
+          style={{ width, height, alignSelf: 'center' }}>
+          <Image resizeMode="contain" source={photoUri(path)} style={StyleSheet.absoluteFill} />
+          {layer === 1 && reference && (
+            <Image
+              resizeMode="contain"
+              source={photoUri(reference)}
+              style={[StyleSheet.absoluteFill, { opacity: 0.5 }]}
+            />
+          )}
+          {__DEV__ && (layer === 5 || layer === 6) && (
+            <Svg pointerEvents="none" style={StyleSheet.absoluteFill}
+              viewBox={`0 0 ${sourceWidth} ${sourceHeight}`}>
+              {layer === 5 && <Polygon points={event.corners?.join(' ')} fill="none"
+                stroke="#20D98E" strokeWidth={14} />}
+              {layer === 6 && event.regions?.map(([x,y,w,h], index) =>
+                <Rect key={index} x={x} y={y} width={w} height={h} fill="none"
+                  stroke={index%2 ? '#D57200' : '#169565'} strokeWidth={10} />)}
+            </Svg>
+          )}
+          {marking && starts.map((y, index) => (
+            <View key={y} pointerEvents="none" style={{
+              position: 'absolute', left: 0, right: 0, top: y * height,
+              borderTopColor: '#07866D', borderTopWidth: 2
+            }}><Text style={{ alignSelf: 'flex-start', backgroundColor: '#12635F', color: '#fff' }}> {index + 1} </Text></View>
+          ))}
+        </Pressable>
+      )}
       {event.aligned && (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
           {tabs.map((title, i) => title ? (
             <Pressable
               key={title}
-              onPress={() => setLayer(i)}
+              onPress={() => void selectLayer(i)}
               style={{
                 borderRadius: 12,
                 backgroundColor: i === layer ? '#12635F' : '#DEEBE7',
@@ -125,7 +207,15 @@ function Review({
           ) : null)}
         </View>
       )}
-      {layer === 4 && event.crops?.map((crop, i) => (
+      {manualCropMode && blank?.starts && JSON.stringify(starts) !== JSON.stringify(blank.starts) && (
+        <Button muted label="Şablon kırpım yerlerine dön" disabled={busy || cropping}
+          onPress={() => setStarts([...blank.starts!])} />
+      )}
+      {layer === 4 && manualCropMode && cropping && <ActivityIndicator color="#12635F" />}
+      {layer === 4 && manualCropMode && countMismatch && (
+        <Text style={s.warn}>Kırpımları önizlemek için {expectedCount} soru başlangıcı işaretli olmalıdır.</Text>
+      )}
+      {layer === 4 && cropList?.map((crop, i) => (
         <View key={crop}>
           <Text style={s.tag}>Sayfa içi kırpım {i + 1}</Text>
           <Image resizeMode="contain" source={photoUri(crop)} style={{ height: 186 }} />
@@ -133,19 +223,19 @@ function Review({
       ))}
       {blank && !manual && <Text style={s.body}>Sayfa sırasını ve baskıların çakıştığını doğrulayın.</Text>}
       <Button
-        label={blank ? 'Doğru sayfa · Onayla' : editing ? 'İşaretleri kaydet' : 'Sayfayı kaydet'}
-        disabled={busy}
-        onPress={() => resolve('accepted', starts)}
+        label={cropCheck ? 'Kırpımları kaydet' : blank ? 'Doğru sayfa · Onayla' : editing ? 'İşaretleri kaydet' : 'Sayfayı kaydet'}
+        disabled={busy || cropping || countMismatch}
+        onPress={() => void approve()}
       />
-      {blank && (
+      {blank && !cropCheck && (
         <Button
           muted
           label="Yanlış eşleşme bildir"
-          disabled={busy}
+          disabled={busy || cropping}
           onPress={() => resolve('incorrect')}
         />
       )}
-      {!editing && <Button muted label={blank ? 'Yeniden çekilecek' : 'Yeniden çek'} disabled={busy}
+      {!editing && !cropCheck && <Button muted label={blank ? 'Yeniden çekilecek' : 'Yeniden çek'} disabled={busy || cropping}
         onPress={() => resolve('retry')} />}
     </ScrollView>
   );
@@ -196,6 +286,7 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [panel, setPanel] = useState<'ai' | 'key' | 'edit'>();
   const [markPage, setMarkPage] = useState<number>();
+  const [cropPage, setCropPage] = useState<number>();
   const [progress, setProgress] = useState('');
   const [processing, setProcessing] = useState<string>();
   const runningAi = useRef(false);
@@ -212,6 +303,7 @@ export default function App() {
   }
   useEffect(load, []);
   function back() {
+    setCropPage(undefined);
     open(book?.template);
   }
   function closePanel() {
@@ -220,6 +312,7 @@ export default function App() {
   }
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (cropPage !== undefined) { setCropPage(undefined); return true; }
       if (panel) { closePanel(); return true; }
       if (!book) return false;
       if (!writing.current && !targets) back();
@@ -283,7 +376,7 @@ export default function App() {
       if (!settings.url || !settings.hasKey) throw new Error('Ana menüden yapay zekâ bağlantısını ayarlayın.');
       const pages = [];
       for (const [i, page] of currentWork.pages.entries()) {
-        const starts = currentBlank.pages[i].starts ?? [];
+        const starts = effectiveStarts(page, currentBlank.pages[i]);
         if (!starts.length) throw new Error(`${i + 1}. sayfada soru başlangıçlarını işaretleyin.`);
         if (cropsMatch(page, starts)) pages.push(page);
         else {
@@ -340,6 +433,13 @@ export default function App() {
           setPanel('edit');
           setMarkPage(unmarked);
         }}]);
+      return;
+    }
+    const unchecked = work.pages.findIndex((page, i) => !manualCropsVerified(page, blank.pages[i]));
+    if (unchecked >= 0) {
+      Alert.alert('Soru kırpımlarını kontrol edin',
+        `${unchecked + 1}. sayfa otomatik hizalanamadığı için göndermeden önce soru kırpımlarının yerini doğrulayın.`,
+        [{text:'Vazgeç',style:'cancel'}, {text:'Kırpımları kontrol et',onPress:() => setCropPage(unchecked)}]);
       return;
     }
     Alert.alert('Yapay zekâ ile değerlendir',
@@ -405,11 +505,25 @@ export default function App() {
         <Header back={back} tag={template?.title} title={template ? book.title : 'Boş Sayfalar'}
           step={template ? undefined : '1 / 2'} />
         <Review key={pending.original} event={pending} blank={template?.pages[pending.page]} busy={!!processing}
-          resolve={(decision, starts) => void save(decide(book, decision, starts), () => {
+          resolve={(decision, starts, crops) => void save(decide(book, decision, starts, crops), () => {
             if (!template && decision !== 'accepted') capture([pending.page]);
           })} />
       </>
     );
+    if (cropPage !== undefined && template) {
+      const targetPage = book.pages.find(page => page.page === cropPage);
+      if (targetPage) return (
+        <>
+          <Header back={() => setCropPage(undefined)} tag={template.title} title={book.title} />
+          <Review key={`${targetPage.original}-crop`} event={targetPage} blank={template.pages[cropPage]}
+            cropCheck busy={!!processing}
+            resolve={(_, starts = [], crops = []) => void save(
+              updateManualCrops(book, cropPage, starts, crops),
+              () => setCropPage(undefined),
+            )} />
+        </>
+      );
+    }
     if (!template) {
       if (!book.saved) return (
         <ExamSetup key={book.id} exam={book} back={back} busy={!!processing} gallery={mlKitEnabled}
@@ -460,7 +574,7 @@ export default function App() {
               <Button label="Yapay zekâ ile değerlendir" disabled={!!processing} onPress={() => askAi(book, template)} />
               {processing === book.id && <Text style={s.body} accessibilityLiveRegion="polite">{progress}</Text>}
               {Object.values(book.aiResults || {}).filter(result => book.pages.some((page, i) =>
-                cropsMatch(page, template.pages[i].starts ?? []) && page.crops?.includes(result.source))).map(result => {
+                cropsMatch(page, effectiveStarts(page, template.pages[i])) && page.crops?.includes(result.source))).map(result => {
                 const rubric = template.answerKey?.[result.id];
                 const current = rubric && result.rubric &&
                   rubric.max === result.rubric.max && rubric.answer === result.rubric.answer;
@@ -495,7 +609,16 @@ export default function App() {
                   {approved && !accepted && <Text style={s.body}>Önceki çekim kayıtlı.</Text>}
                   {latest?.decision === 'rejected' && canReviewScan(latest) && (
                     <Button muted label="Çekimi incele" disabled={!!processing}
-                      onPress={() => void save(addStudentScan(book, [reviewExistingScan(latest)], [page], template))} />
+                      onPress={() => void save(addStudentScan(book, [reviewExistingScan(latest, template.pages[page])], [page], template))} />
+                  )}
+                  {accepted && approved?.status === 'review' && (template.pages[page].starts?.length ?? 0) > 0 && (
+                    <>
+                      {!manualCropsVerified(approved, template.pages[page]) && (
+                        <Text style={s.warn}>Göndermeden önce soru kırpımlarını kontrol edin.</Text>
+                      )}
+                      <Button muted label="Kırpımları kontrol et" disabled={!!processing}
+                        onPress={() => setCropPage(page)} />
+                    </>
                   )}
                 </View>
                 <Button muted label={latest ? 'Yeniden çek' : 'Sayfayı çek'} disabled={!!processing}

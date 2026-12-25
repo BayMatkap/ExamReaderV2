@@ -92,9 +92,9 @@ def check_scanned_pages():
                 assert len(result["regions"]) == len(starts), result
                 assert cv.imread(str(output)).shape == (2896, 2048, 3)
             else:
-                assert result["status"] in ("mismatch", "alignment"), result
+                assert result["status"] == "mismatch" and result["reason"] == "wrongPage", result
                 assert not output.exists()
-            print(f"Scanned page {captured}/{expected}: {result['status']}")
+            print(f"Scanned page {captured}/{expected}: {result['status']} ({result['reason']})")
     output = args.out / "scanned-ambiguous.jpg"
     raw = subprocess.check_output([
         args.cli.resolve(), "--scanned", args.out / "answers1.jpg",
@@ -103,6 +103,30 @@ def check_scanned_pages():
     result = json.loads(raw)
     assert result["status"] == "mismatch" and result["reason"] == "pageOrder", result
     assert not output.exists()
+    # ML Kit enhanced blank with faint vertical streaks and 2% student border jitter must pass.
+    streaky = form(1)
+    for x in range(80, 740, 29):
+        streaky[:, x:x+2] = np.minimum(streaky[:, x:x+2], 165)
+    streaky_path = save("form1-streaky", streaky)
+    ans_jitter = form(1, True)[18:-18, 12:-12]
+    jitter_path = save("answers1-jitter", ans_jitter)
+    jitter_out = args.out / "scanned-jitter.jpg"
+    raw = subprocess.check_output([
+        args.cli.resolve(), "--scanned", jitter_path, streaky_path,
+        args.out / "form2.jpg", jitter_out, ".2", ".5",
+    ], text=True)
+    result = json.loads(raw)
+    assert result["status"] == "ok" and len(result["regions"]) == 2, result
+    # A bottom-clipped ML Kit scan must still be rejected for answerArea.
+    clipped_path = save("answers1-clipped", form(1, True)[:1030, :])
+    clipped_out = args.out / "scanned-clipped.jpg"
+    raw = subprocess.check_output([
+        args.cli.resolve(), "--scanned", clipped_path, args.out / "form1.jpg",
+        args.out / "form2.jpg", clipped_out, ".2", ".5",
+    ], text=True)
+    result = json.loads(raw)
+    assert result["status"] == "alignment" and result["reason"] == "answerArea", result
+    assert not clipped_out.exists()
 
 
 def repeat_capture(image):

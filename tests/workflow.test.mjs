@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Stability, project, visible, addAttempt, addStudentScan, canReviewScan, cropsMatch, decide, reviewExistingScan, stats, markRow, studentPages, studentReady } from '../src/model.ts';
+import { Stability, project, visible, addAttempt, addStudentScan, canReviewScan, cropsMatch, decide, effectiveStarts, manualCropsVerified, reviewExistingScan, stats, markRow, studentPages, studentReady, updateManualCrops } from '../src/model.ts';
 
 const template = { id: 'T', saved: true, pages: [{}, {}] };
 const book = { template: 'T', saved: false, pages: [], history: [] };
@@ -57,17 +57,29 @@ const scan = (page, changes = {}) => ({
   crops: blankExam.pages[page].starts.map((_, q) => `crop-${page}-${q}`), ...changes,
 });
 
-test('a saved ML Kit rejection can be reviewed without another scan', () => {
+test('a saved ML Kit rejection can be reviewed without another scan and verified crops persist', () => {
   const failed = scan(0, { status: 'alignment', preview: 'mlkit', aligned: undefined, crops: undefined });
   const rejected = addStudentScan(book, [failed, scan(1)], [0, 1], blankExam);
   const partial = decide(rejected, 'accepted');
   assert.equal(canReviewScan(partial.history[0]), true);
   assert.equal(canReviewScan({ ...failed, reason: 'duplicate' }), false);
-  const review = addStudentScan(partial, [reviewExistingScan(failed)], [0], blankExam);
+  assert.equal(canReviewScan({ ...failed, status: 'mismatch', reason: 'wrongPage' }), false);
+  assert.equal(canReviewScan({ ...failed, status: 'mismatch', reason: 'pageOrder' }), true);
+  const review = addStudentScan(partial, [reviewExistingScan(failed, blankExam.pages[0])], [0], blankExam);
   assert.equal(studentReady(review, blankExam), false);
-  const approved = decide(review, 'accepted');
+  assert.deepEqual(review.history.at(-1).starts, [.2]);
+  const approved = decide(review, 'accepted', [.24], ['manual-crop-0']);
   assert.equal(approved.pages[0].aligned, failed.original);
+  assert.deepEqual(approved.pages[0].starts, [.24]);
+  assert.deepEqual(approved.pages[0].crops, ['manual-crop-0']);
+  assert.deepEqual(effectiveStarts(approved.pages[0], blankExam.pages[0]), [.24]);
+  assert.equal(manualCropsVerified(approved.pages[0], blankExam.pages[0]), true);
   assert.equal(studentReady(approved, blankExam), true);
+  const adjusted = updateManualCrops(approved, 0, [.28], ['manual-crop-0b']);
+  assert.deepEqual(adjusted.pages[0].crops, ['manual-crop-0b']);
+  assert.deepEqual(effectiveStarts(adjusted.pages[0], blankExam.pages[0]), [.28]);
+  assert.equal(manualCropsVerified(adjusted.pages[0], blankExam.pages[0]), true);
+  assert.equal(manualCropsVerified(adjusted.pages[0], { starts: [.2, .5] }), false);
   assert.equal(cropsMatch({ crops: ['crop'], cropStarts: [.2] }, [.3]), false);
 });
 

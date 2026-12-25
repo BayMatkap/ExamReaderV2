@@ -201,9 +201,11 @@ private class Scanner(private val context: ReactApplicationContext) : ReactConte
             try {
                 check(folder.mkdir())
                 val crops = rows.indices.map { i ->
-                    val top = ((rows[i] - .015).coerceAtLeast(0.0) * bitmap.height).toInt()
-                    val bottom = kotlin.math.ceil(((rows.getOrNull(i + 1) ?: 1.0) + .015)
+                    val rawTop = ((rows[i] - .02).coerceAtLeast(0.0) * bitmap.height).toInt()
+                    val rawBottom = kotlin.math.ceil(((rows.getOrNull(i + 1) ?: 1.0) + .024)
                         .coerceAtMost(1.0) * bitmap.height).toInt()
+                    val bottom = rawBottom.coerceIn(1, bitmap.height)
+                    val top = rawTop.coerceIn(0, bottom - 1)
                     val crop = Bitmap.createBitmap(bitmap, 0, top, bitmap.width, bottom - top)
                     val file = File(folder, "aligned-q${i + 1}.jpg")
                     try {
@@ -383,6 +385,11 @@ private class Scanner(private val context: ReactApplicationContext) : ReactConte
             val others = references.filterIndexed { index, _ -> index != target.page }.toTypedArray()
             val aligned = File(folder, "aligned.jpg")
             JSONObject(Engine.checkScanned(original.path, blank, aligned.path, target.starts, others)).apply {
+                Log.d("PaperMatch", "mlkit page=${target.page} status=${optString("status")} "
+                    + "matches=${optInt("matches")} inliers=${optInt("inliers")} "
+                    + "coverage=${optDouble("coverage")} overlap=${optDouble("overlap")} "
+                    + "error90=${optDouble("error90")} displacement=${optDouble("displacement")} "
+                    + "reason=${optString("reason")}")
                 if (optString("status") == "ok") {
                     val adjusted = File(folder, "aligned-reference.jpg")
                     put("aligned", aligned.path)
@@ -390,9 +397,6 @@ private class Scanner(private val context: ReactApplicationContext) : ReactConte
                     put("reading", File(folder, "aligned-read.png").path)
                     put("crops", JSONArray(target.starts.indices.map { File(folder, "aligned-q${it + 1}.png").path }))
                     put("cropStarts", JSONArray(target.starts.toList()))
-                } else if (optString("status") in listOf("mismatch", "alignment", "detail", "template")) {
-                    put("status", "review")
-                    put("aligned", original.path)
                 }
             }
         }

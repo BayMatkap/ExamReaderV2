@@ -105,12 +105,52 @@ function validAttempt(attempt: Attempt, blank?: Attempt) {
 }
 
 export function canReviewScan(attempt: Attempt) {
-  return attempt.preview === 'mlkit' && !!attempt.original && attempt.reason !== 'duplicate' &&
+  return attempt.preview === 'mlkit' && !!attempt.original &&
+    attempt.reason !== 'duplicate' && attempt.reason !== 'wrongPage' &&
     ['mismatch', 'alignment', 'detail', 'template'].includes(attempt.status);
 }
 
-export function reviewExistingScan(attempt: Attempt): Attempt {
-  return { ...attempt, status: 'review', aligned: attempt.original };
+export function reviewExistingScan(attempt: Attempt, blank?: Attempt): Attempt {
+  const starts = attempt.starts?.length ? [...attempt.starts]
+    : attempt.cropStarts?.length ? [...attempt.cropStarts]
+    : blank?.starts?.length ? [...blank.starts] : undefined;
+  return { ...attempt, status: 'review', aligned: attempt.original, ...(starts ? { starts } : {}) };
+}
+
+export function effectiveStarts(page: Attempt, blank: Attempt) {
+  const expected = blank.starts ?? [];
+  if (page.status === 'review' && expected.length > 0 && page.starts?.length === expected.length) {
+    return page.starts;
+  }
+  return expected;
+}
+
+export function manualCropsVerified(page: Attempt, blank: Attempt) {
+  if (page.status !== 'review') return true;
+  const expected = blank.starts ?? [];
+  if (!expected.length) return true;
+  return page.starts?.length === expected.length && cropsMatch(page, page.starts);
+}
+
+export function updateManualCrops(book: Book, pageIndex: number, starts: number[], crops: string[]): Book {
+  const current = book.pages.find(page => page.page === pageIndex);
+  if (!current || current.status !== 'review') throw new Error('Kırpım güncellemesi yalnız manuel onaylı sayfalar içindir.');
+  const updated: Attempt = {
+    ...current,
+    aligned: current.aligned || current.original,
+    starts: [...starts],
+    crops: [...crops],
+    cropStarts: [...starts],
+  };
+  const pages = book.pages.map(page => page.page === pageIndex ? updated : page);
+  const history = book.history.slice();
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].page === pageIndex && history[i].decision === 'accepted' && history[i].original === current.original) {
+      history[i] = updated;
+      break;
+    }
+  }
+  return { ...book, pages, history };
 }
 
 export function cropsMatch(page: Attempt, starts: number[]) {
@@ -123,11 +163,25 @@ export function markRow(starts: number[], y: number) {
   return near < 0 ? [...starts, y].sort((a, b) => a - b) : starts.filter((_, i) => i !== near);
 }
 
-export function decide(book: Book, decision: 'accepted' | 'incorrect' | 'retry', starts?: number[]): Book {
+export function decide(
+  book: Book,
+  decision: 'accepted' | 'incorrect' | 'retry',
+  starts?: number[],
+  crops?: string[],
+): Book {
   const history = book.history.slice();
   const index = history.findIndex(a => a.decision === 'pending');
   if (index < 0) throw new Error('Onay beklenmiyor');
-  const event = { ...history[index], decision, ...(!book.template && starts ? { starts } : {}) };
+  const current = history[index];
+  const keepStarts = !!starts && (!book.template || current.status === 'review');
+  const event: Attempt = {
+    ...current,
+    decision,
+    ...(keepStarts ? { starts: [...starts!] } : {}),
+    ...(book.template && current.status === 'review' && crops && starts
+      ? { crops: [...crops], cropStarts: [...starts] }
+      : {}),
+  };
   history[index] = event;
   const pages = decision === 'accepted'
     ? [...book.pages.filter(page => page.page !== event.page), event].sort((a, b) => a.page - b.page)
