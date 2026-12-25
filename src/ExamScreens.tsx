@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Image, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { Book, cropsMatch, effectiveStarts, studentPages, studentReady } from './model';
 import { Button, Header, hint, s } from './ui';
-import { questionId } from './ai';
+import { questionId, sameRubric } from './ai';
 
 export const photoUri = (path: string) => ({ uri: 'file://' + path });
 
@@ -84,7 +84,7 @@ function workStatus(work: Book, exam: Book, received: number, processing: boolea
     const rubric = exam.answerKey?.[id];
     return !result || !cropsMatch(work.pages[i], effectiveStarts(work.pages[i], page)) ||
       result.source !== work.pages[i].crops?.[q] || result.score === null ||
-      rubric?.max !== result.rubric?.max || rubric?.answer !== result.rubric?.answer;
+      !sameRubric(result.rubric, rubric);
   }))) return 'İnceleme bekliyor';
   return 'Tamamlandı';
 }

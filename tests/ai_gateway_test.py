@@ -24,7 +24,7 @@ class GatewayTest(unittest.TestCase):
             if name == "read":
                 return {"status":"read","text":"4"}
             if name == "rubric":
-                return {"answer":"Beklenen cevap: 4","max":5,"note":""}
+                return {"answer":"Beklenen cevap: 4","max":5,"criteria":[{"text":"Doğru sonuç","points":5}],"note":""}
             return {"score":5,"review":False,"note":"Doğru"}
 
         server = ThreadingHTTPServer(("127.0.0.1",0),handler("device-key",fake,{"responses","gemini","chat"}))
@@ -54,7 +54,7 @@ class GatewayTest(unittest.TestCase):
             self.assertEqual(grade["score"],5)
             self.assertNotIn("input_image",json.dumps(calls[-1][1]))
             rubric = call("rubric",dict(options,image=image,mime=mime))
-            self.assertEqual(rubric,{"answer":"Beklenen cevap: 4","max":5,"note":""})
+            self.assertEqual(rubric,{"answer":"Beklenen cevap: 4","max":5,"criteria":[{"text":"Doğru sonuç","points":5}],"note":""})
             self.assertTrue(calls[-1][1]["input"][0]["content"][0]["image_url"].startswith("data:"+mime))
         with self.assertRaises(HTTPError) as failure:
             call("grade",dict(options,model="other",answer="4",max=5,text="4"))
@@ -118,7 +118,7 @@ class GatewayTest(unittest.TestCase):
             rubric_body = request_body("rubric",{"provider":"antigravity","model":"gemini-helium","effort":"low",
                                                  "image":image,"mime":"image/jpeg"})
             self.assertEqual(upstream("antigravity",rubric_body,send,
-                antigravity=lambda *_: {"answer":"Ölçüt","max":15,"note":""})["max"],15)
+                antigravity=lambda *_: {"answer":"Ölçüt","max":15,"criteria":[{"text":"Madde 1","points":15}],"note":""})["criteria"][0]["points"],15)
             self.assertEqual(parse_json_object('```json\n{"status":"read","text":"4"}\n```')["text"],"4")
             self.assertEqual(parse_json_object('Sonuç:\n{"score":5,"review":false,"note":"ok"}')["score"],5)
 

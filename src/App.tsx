@@ -18,7 +18,7 @@ import { Attempt, Book, addAttempt, addStudentScan, canReviewScan, cropsMatch, d
 import { Button, Header, hint, s } from './ui';
 import Svg, { Polygon, Rect } from 'react-native-svg';
 import { AiSettings, AnswerKey, errorMessage, gateway } from './AiScreens';
-import { normalizeReading, normalizeRubricDraft, questionId, questionsFor, scoreProposal } from './ai';
+import { normalizeReading, normalizeRubricDraft, questionId, questionsFor, rubricText, sameRubric, scoreProposal } from './ai';
 import type { QuestionResult, Reading, RubricDraft } from './ai';
 import { ExamDetail, ExamEditor, ExamSetup, Shelf, photoUri } from './ExamScreens';
 
@@ -416,7 +416,7 @@ export default function App() {
         const previous = current.aiResults?.[job.id];
         const sameSource = previous?.source === job.source && previous.readProfile === readProfile;
         if (sameSource && previous.gradeProfile === gradeProfile && previous.score !== null && rubric &&
-            previous.rubric?.max === rubric.max && previous.rubric.answer === rubric.answer) continue;
+            sameRubric(previous.rubric, rubric)) continue;
         const reading: Reading = sameSource && previous.status !== 'unreadable'
           ? normalizeReading(previous)
           : normalizeReading(JSON.parse(await gateway.request('read','{}',job.source)));
@@ -427,7 +427,12 @@ export default function App() {
         if (rubric && reading.status !== 'unreadable') {
           const proposal = reading.status === 'blank'
             ? {score:0,review:false,note:'Cevap boş.'}
-            : JSON.parse(await gateway.request('grade',JSON.stringify({...rubric,text:reading.gradingText,status:reading.status}), ''));
+            : JSON.parse(await gateway.request('grade',JSON.stringify({
+                max: rubric.max,
+                answer: rubricText(rubric),
+                text: reading.gradingText,
+                status: reading.status,
+              }), ''));
           const graded = {...result,gradeProfile,score:scoreProposal(proposal.score,rubric.max,proposal.review),
             note: typeof proposal.note === 'string' && proposal.note.trim()
               ? proposal.note.slice(0,1500) : 'Öğretmen incelemesi gerekli.'};
@@ -500,7 +505,7 @@ export default function App() {
       }
       setKeyDrafts({ mode, items });
       setKeyNotes(previous => ({ ...previous, ...notes }));
-      const filled = Object.values(items).filter(item => !!item.answer || item.max !== null).length;
+      const filled = Object.values(items).filter(item => !!item.answer || item.max !== null || item.criteria.length > 0).length;
       const totalWithQuestions = exam.pages.filter(page => page.starts?.length).length;
       const scannedWithQuestions = attempts.filter(attempt => exam.pages[attempt.page]?.starts?.length).length;
       const details = [
@@ -698,10 +703,9 @@ export default function App() {
               {Object.values(book.aiResults || {}).filter(result => book.pages.some((page, i) =>
                 cropsMatch(page, effectiveStarts(page, template.pages[i])) && page.crops?.includes(result.source))).map(result => {
                 const rubric = template.answerKey?.[result.id];
-                const current = rubric && result.rubric &&
-                  rubric.max === result.rubric.max && rubric.answer === result.rubric.answer;
+                const current = !!rubric && sameRubric(result.rubric, rubric);
                 return <View key={result.id} style={{ gap: 4 }}>
-                  <Text style={s.heading}>{result.id} · {current && result.score !== null
+                  <Text style={s.heading}>{result.id} · {current && rubric && result.score !== null
                     ? `${result.score}/${rubric.max} öneri` : 'İnceleme gerekli'}</Text>
                   {!!result.text && <Text style={s.body}>{result.text}</Text>}
                   {result.model_confidence !== undefined && <Text style={s.tag}>

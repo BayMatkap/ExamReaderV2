@@ -32,17 +32,36 @@ export const defaults: AISettings = {
   readModel:'gemini-helium', gradeModel:'gemini-4-hydrogen',
   readEffort: 'low', gradeEffort: 'medium',
 };
-export type Rubric = { answer: string; max: number };
-export type RubricDraft = { answer: string; max: number | null; note?: string };
-export type RubricFormValues = Record<string, { answer: string; max: string }>;
+export type RubricCriterion = { text: string; points: number };
+export type RubricCriterionDraft = { text: string; points: number | null };
+export type RubricCriterionField = { text: string; points: string };
+export type Rubric = { answer: string; max: number; criteria?: RubricCriterion[] };
+export type RubricDraft = { answer: string; max: number | null; criteria: RubricCriterionDraft[]; note?: string };
+export type RubricFormValues = Record<string, { answer: string; max: string; criteria: RubricCriterionField[] }>;
 export function normalizeRubricDraft(value: unknown): RubricDraft {
   const data = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
   const answer = typeof data.answer === 'string' ? data.answer.trim().slice(0, 8000) : '';
-  const rawMax = typeof data.max === 'string' ? Number(data.max.replace(',', '.')) : data.max;
-  const max = typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax > 0 && rawMax <= 1000
-    ? rawMax : null;
+  const parseScore = (raw: unknown) => {
+    const num = typeof raw === 'string' ? Number(raw.replace(',', '.')) : raw;
+    return typeof num === 'number' && Number.isFinite(num) && num > 0 && num <= 1000 ? num : null;
+  };
+  const rawCriteria = Array.isArray(data.criteria) ? data.criteria.slice(0, 30) : [];
+  const criteria: RubricCriterionDraft[] = [];
+  for (const item of rawCriteria) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as Record<string, unknown>;
+    const text = typeof entry.text === 'string' ? entry.text.trim().slice(0, 1000) : '';
+    const points = parseScore(entry.points);
+    if (!text && points === null) continue;
+    criteria.push({ text, points });
+  }
+  const explicitMax = parseScore(data.max);
+  const sum = criteria.length && criteria.every(item => item.points !== null)
+    ? Math.round(criteria.reduce((total, item) => total + (item.points ?? 0), 0) * 100) / 100
+    : null;
+  const max = explicitMax ?? (sum && sum <= 1000 ? sum : null);
   const note = typeof data.note === 'string' && data.note.trim() ? data.note.trim().slice(0, 500) : undefined;
-  return { answer, max, ...(note ? { note } : {}) };
+  return { answer, max, criteria, ...(note ? { note } : {}) };
 }
 export function mergeRubricDrafts(
   current: RubricFormValues,
@@ -51,16 +70,39 @@ export function mergeRubricDrafts(
 ): RubricFormValues {
   const next: RubricFormValues = { ...current };
   for (const [id, draft] of Object.entries(drafts)) {
-    const existing = next[id] ?? { answer: '', max: '' };
+    const existing = next[id] ?? { answer: '', max: '', criteria: [] };
+    const existingCriteria = existing.criteria ?? [];
+    const hasExistingCriteria = existingCriteria.some(item => !!item.text.trim() || !!item.points.trim());
     const answer = mode === 'fill-empty' && existing.answer.trim()
       ? existing.answer
       : draft.answer || existing.answer;
     const max = mode === 'fill-empty' && existing.max.trim()
       ? existing.max
       : draft.max !== null ? String(draft.max) : existing.max;
-    next[id] = { answer, max };
+    const incomingCriteria = draft.criteria.map(item => ({
+      text: item.text,
+      points: item.points !== null ? String(item.points) : '',
+    }));
+    const criteria = mode === 'fill-empty' && hasExistingCriteria
+      ? existingCriteria
+      : incomingCriteria.length ? incomingCriteria : existingCriteria;
+    next[id] = { answer, max, criteria };
   }
   return next;
+}
+export function rubricText(rubric: Rubric): string {
+  const parts: string[] = [];
+  if (rubric.answer.trim()) parts.push(rubric.answer.trim());
+  if (rubric.criteria?.length) {
+    parts.push('Puan ölçütleri:\n' + rubric.criteria.map(item => `- ${item.text} (${item.points} puan)`).join('\n'));
+  }
+  return parts.join('\n\n').slice(0, 8000);
+}
+export function sameRubric(a?: Rubric, b?: Rubric): boolean {
+  if (!a || !b || a.max !== b.max || a.answer !== b.answer) return false;
+  const ca = a.criteria ?? [];
+  const cb = b.criteria ?? [];
+  return ca.length === cb.length && ca.every((item, i) => item.text === cb[i].text && item.points === cb[i].points);
 }
 export type Reading = {
   status: 'read' | 'blank' | 'uncertain' | 'unreadable';
