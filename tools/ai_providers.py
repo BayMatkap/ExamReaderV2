@@ -42,7 +42,7 @@ def validate_profile(stage, provider, model, effort):
         levels = LEVELS | {"xhigh"}
         if provider == "gemini" and model == "gemini-helium":
             levels.add("minimal")
-        valid = model in GEMINI and effort in levels and (provider == "gemini" or stage == "read")
+        valid = model in GEMINI and effort in levels and (provider == "gemini" or stage in ("read", "rubric"))
     elif provider == "responses":
         valid = model in OPENAI and effort in LEVELS
     elif provider == "chat":

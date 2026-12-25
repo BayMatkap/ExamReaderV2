@@ -18,8 +18,8 @@ import { Attempt, Book, addAttempt, addStudentScan, canReviewScan, cropsMatch, d
 import { Button, Header, hint, s } from './ui';
 import Svg, { Polygon, Rect } from 'react-native-svg';
 import { AiSettings, AnswerKey, errorMessage, gateway } from './AiScreens';
-import { normalizeReading, questionId, questionsFor, scoreProposal } from './ai';
-import type { QuestionResult, Reading } from './ai';
+import { normalizeReading, normalizeRubricDraft, questionId, questionsFor, scoreProposal } from './ai';
+import type { QuestionResult, Reading, RubricDraft } from './ai';
 import { ExamDetail, ExamEditor, ExamSetup, Shelf, photoUri } from './ExamScreens';
 
 const local = NativeModules.Scanner;
@@ -287,6 +287,12 @@ export default function App() {
   const [panel, setPanel] = useState<'ai' | 'key' | 'edit'>();
   const [markPage, setMarkPage] = useState<number>();
   const [cropPage, setCropPage] = useState<number>();
+  const [keyScanMode, setKeyScanMode] = useState<'fill-empty' | 'overwrite'>();
+  const [keyDrafts, setKeyDrafts] = useState<{ mode: 'fill-empty' | 'overwrite'; items: Record<string, RubricDraft> }>();
+  const [keyNotes, setKeyNotes] = useState<Record<string, string>>({});
+  const [keyProgress, setKeyProgress] = useState('');
+  const [keyStatus, setKeyStatus] = useState('');
+  const [keyBusy, setKeyBusy] = useState(false);
   const [progress, setProgress] = useState('');
   const [processing, setProcessing] = useState<string>();
   const runningAi = useRef(false);
@@ -302,16 +308,31 @@ export default function App() {
       .catch(() => setError(true));
   }
   useEffect(load, []);
+  function resetKeyScan() {
+    setKeyScanMode(undefined);
+    setKeyDrafts(undefined);
+    setKeyNotes({});
+    setKeyProgress('');
+    setKeyStatus('');
+  }
   function back() {
     setCropPage(undefined);
+    resetKeyScan();
     open(book?.template);
   }
   function closePanel() {
+    if (keyBusy) return;
+    if (keyScanMode) { setKeyScanMode(undefined); return; }
     if (markPage !== undefined) setMarkPage(undefined);
-    else setPanel(panel === 'key' && book?.saved ? 'edit' : undefined);
+    else {
+      if (panel === 'key') resetKeyScan();
+      setPanel(panel === 'key' && book?.saved ? 'edit' : undefined);
+    }
   }
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (keyBusy) return true;
+      if (keyScanMode) { setKeyScanMode(undefined); return true; }
       if (cropPage !== undefined) { setCropPage(undefined); return true; }
       if (panel) { closePanel(); return true; }
       if (!book) return false;
@@ -422,6 +443,84 @@ export default function App() {
     }
   }
 
+  async function startKeyScan(exam: Book, mode: 'fill-empty' | 'overwrite') {
+    if (keyBusy || runningAi.current || writing.current) return;
+    if (!exam.pages.some(page => page.starts?.length)) return;
+    try {
+      const settings = JSON.parse(await gateway.load());
+      if (!settings.url || !settings.hasKey) {
+        Alert.alert('Yapay zekâ bağlantısı gerekli', 'Ana menüdeki ayarlardan yapay zekâ sunucusunu ve erişim anahtarını kaydedin.');
+        return;
+      }
+      setKeyStatus('');
+      setKeyScanMode(mode);
+    } catch (err) {
+      Alert.alert('Yapay zekâ ayarları açılamadı', errorMessage(err));
+    }
+  }
+
+  async function extractAnswerKey(exam: Book, attempts: Attempt[], mode: 'fill-empty' | 'overwrite') {
+    setKeyScanMode(undefined);
+    if (keyBusy || !attempts.length) return;
+    setKeyBusy(true);
+    setKeyProgress('Cevap anahtarı kırpımları hazırlanıyor…');
+    setKeyStatus('');
+    const items: Record<string, RubricDraft> = {};
+    const notes: Record<string, string> = {};
+    try {
+      const seenIds = new Set<string>();
+      const jobs: { id: string; source: string }[] = [];
+      const fallbackPages: number[] = [];
+      for (const attempt of attempts) {
+        if (attempt.reason === 'wrongPage') {
+          throw new Error(`${attempt.page + 1}. sayfa başka bir şablon sayfasıyla eşleşiyor. Cevap anahtarı sayfalarını şablon sırasıyla tarayın.`);
+        }
+        if (attempt.contentId && seenIds.has(attempt.contentId)) {
+          throw new Error('Aynı görüntü birden fazla sayfada kullanıldı. Cevap anahtarı sayfalarını sırayla tarayın.');
+        }
+        if (attempt.contentId) seenIds.add(attempt.contentId);
+        const starts = exam.pages[attempt.page]?.starts ?? [];
+        if (!starts.length) continue;
+        let crops: string[];
+        if (attempt.status === 'ok' && attempt.crops?.length === starts.length) {
+          crops = attempt.crops;
+        } else {
+          crops = JSON.parse(await local.cropQuestions(attempt.aligned || attempt.original, starts));
+          fallbackPages.push(attempt.page + 1);
+        }
+        crops.forEach((source, q) => jobs.push({ id: questionId(attempt.page, q), source }));
+      }
+      if (!jobs.length) throw new Error('Taranan sayfalarda işaretli soru bulunamadı.');
+      for (const [index, job] of jobs.entries()) {
+        setKeyProgress(`${index + 1}/${jobs.length} · ${job.id} rubrik çıkarılıyor…`);
+        const raw = JSON.parse(await gateway.request('rubric', '{}', job.source));
+        const draft = normalizeRubricDraft(raw);
+        items[job.id] = draft;
+        if (draft.note) notes[job.id] = draft.note;
+      }
+      setKeyDrafts({ mode, items });
+      setKeyNotes(previous => ({ ...previous, ...notes }));
+      const filled = Object.values(items).filter(item => !!item.answer || item.max !== null).length;
+      const totalWithQuestions = exam.pages.filter(page => page.starts?.length).length;
+      const scannedWithQuestions = attempts.filter(attempt => exam.pages[attempt.page]?.starts?.length).length;
+      const details = [
+        `${filled}/${jobs.length} soru için rubrik taslağı dolduruldu. Kaydetmeden önce inceleyin.`,
+        ...(scannedWithQuestions < totalWithQuestions ? [`${scannedWithQuestions}/${totalWithQuestions} sayfa tarandı.`] : []),
+        ...(fallbackPages.length ? [`${fallbackPages.join(', ')}. sayfa ham taramadan kırpıldı; dikkatle kontrol edin.`] : []),
+      ];
+      setKeyStatus(details.join(' '));
+    } catch (err) {
+      if (Object.keys(items).length) {
+        setKeyDrafts({ mode, items });
+        setKeyNotes(previous => ({ ...previous, ...notes }));
+      }
+      Alert.alert('Cevap anahtarı çıkarılamadı', errorMessage(err));
+    } finally {
+      setKeyProgress('');
+      setKeyBusy(false);
+    }
+  }
+
   function askAi(work: Book, blank: Book) {
     if (!studentReady(work, blank)) return;
     const unmarked = blank.pages.findIndex(page => !page.starts?.length);
@@ -479,11 +578,34 @@ export default function App() {
       return <ExamEditor exam={book} back={closePanel} mark={setMarkPage}
         answerKey={() => setPanel('key')} />;
     }
-    if (panel === 'key' && book) return (
-      <AnswerKey book={book} back={closePanel}
-        mark={() => setPanel('edit')}
-        save={answerKey => { void save({ ...book, answerKey, saved: true }, closePanel); }} />
-    );
+    if (panel === 'key' && book) {
+      if (keyScanMode) {
+        const keyTargets = book.pages.map((_, page) => page);
+        return (
+          <Capture
+            targets={keyTargets}
+            blanks={book.pages}
+            cancel={() => setKeyScanMode(undefined)}
+            commit={attempts => extractAnswerKey(book, attempts, keyScanMode)}
+          />
+        );
+      }
+      return (
+        <AnswerKey
+          book={book}
+          back={closePanel}
+          mark={() => setPanel('edit')}
+          scanKey={mode => void startKeyScan(book, mode)}
+          drafts={keyDrafts}
+          draftNotes={keyNotes}
+          scanProgress={keyProgress}
+          scanStatus={keyStatus}
+          scanBusy={keyBusy}
+          clearDrafts={() => setKeyDrafts(undefined)}
+          save={answerKey => { void save({ ...book, answerKey, saved: true }, closePanel); }}
+        />
+      );
+    }
     if (!book) return (
       <Shelf books={books} open={open} settings={() => setPanel('ai')} busy={!!processing}
         create={() => create('Sınav ' + (books.filter(item => !item.template).length + 1))} />

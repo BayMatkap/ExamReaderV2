@@ -20,8 +20,12 @@ class GatewayTest(unittest.TestCase):
         calls = []
         def fake(provider, body):
             calls.append((provider,body))
-            return ({"status":"read","text":"4"} if body["text"]["format"]["name"]=="read"
-                    else {"score":5,"review":False,"note":"Doğru"})
+            name = body["text"]["format"]["name"]
+            if name == "read":
+                return {"status":"read","text":"4"}
+            if name == "rubric":
+                return {"answer":"Beklenen cevap: 4","max":5,"note":""}
+            return {"score":5,"review":False,"note":"Doğru"}
 
         server = ThreadingHTTPServer(("127.0.0.1",0),handler("device-key",fake,{"responses","gemini","chat"}))
         thread = Thread(target=server.serve_forever,daemon=True)
@@ -49,6 +53,9 @@ class GatewayTest(unittest.TestCase):
             grade = call("grade",dict(options,answer="4",max=5,text=reading["text"]))
             self.assertEqual(grade["score"],5)
             self.assertNotIn("input_image",json.dumps(calls[-1][1]))
+            rubric = call("rubric",dict(options,image=image,mime=mime))
+            self.assertEqual(rubric,{"answer":"Beklenen cevap: 4","max":5,"note":""})
+            self.assertTrue(calls[-1][1]["input"][0]["content"][0]["image_url"].startswith("data:"+mime))
         with self.assertRaises(HTTPError) as failure:
             call("grade",dict(options,model="other",answer="4",max=5,text="4"))
         self.assertEqual(failure.exception.code,400)
@@ -108,6 +115,10 @@ class GatewayTest(unittest.TestCase):
             self.assertIn("could change the points",partial["instructions"])
             with self.assertRaises(ValueError):
                 request_body("grade",{"provider":"antigravity","model":"gemini-helium","effort":"low"})
+            rubric_body = request_body("rubric",{"provider":"antigravity","model":"gemini-helium","effort":"low",
+                                                 "image":image,"mime":"image/jpeg"})
+            self.assertEqual(upstream("antigravity",rubric_body,send,
+                antigravity=lambda *_: {"answer":"Ölçüt","max":15,"note":""})["max"],15)
             self.assertEqual(parse_json_object('```json\n{"status":"read","text":"4"}\n```')["text"],"4")
             self.assertEqual(parse_json_object('Sonuç:\n{"score":5,"review":false,"note":"ok"}')["score"],5)
 

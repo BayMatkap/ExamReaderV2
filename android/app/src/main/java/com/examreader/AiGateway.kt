@@ -109,11 +109,12 @@ class AiGateway(context: ReactApplicationContext) : ReactContextBaseJavaModule(c
     }
 
     @ReactMethod fun request(stage: String, raw: String, path: String, promise: Promise) = task(promise) {
-        require(stage in setOf("health","read","grade"))
+        require(stage in setOf("health","read","grade","rubric"))
         val settings = saved()
         if (!settings.has("token")) throw AiError("Yapay zekâ sunucusunun erişim anahtarı gerekli.")
         val payload = JSONObject(raw)
-        if (stage == "read") {
+        val imageStage = stage == "read" || stage == "rubric"
+        if (imageStage) {
             val crop = File(path).canonicalFile
             if (!crop.path.startsWith(papers.path+"/") || !crop.name.matches(Regex("aligned-q[1-9][0-9]*\\.(png|jpg)")) ||
                 !crop.isFile || crop.length() !in 1..6_000_000)
@@ -122,9 +123,10 @@ class AiGateway(context: ReactApplicationContext) : ReactContextBaseJavaModule(c
             payload.put("mime",if (crop.extension == "jpg") "image/jpeg" else "image/png")
         }
         if (stage != "health") {
-            payload.put("provider",settings.optString(stage+"Provider","responses"))
-            payload.put("model",settings.getString(stage+"Model"))
-            payload.put("effort",settings.getString(stage+"Effort"))
+            val profileStage = if (stage == "rubric") "read" else stage
+            payload.put("provider",settings.optString(profileStage+"Provider","responses"))
+            payload.put("model",settings.getString(profileStage+"Model"))
+            payload.put("effort",settings.getString(profileStage+"Effort"))
         }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(Cipher.DECRYPT_MODE,secret(),GCMParameterSpec(128,decode(settings.getString("iv"))))

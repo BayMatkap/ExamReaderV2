@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { NativeModules, ScrollView, Text, TextInput, View } from 'react-native';
-import { AISettings, defaults, effortsFor, modelLabels, modelsFor, Provider, providers, questionId, Rubric } from './ai';
+import { ActivityIndicator, Alert, NativeModules, ScrollView, Text, TextInput, View } from 'react-native';
+import { AISettings, defaults, effortsFor, mergeRubricDrafts, modelLabels, modelsFor, Provider, providers, questionId, Rubric, RubricDraft, RubricFormValues } from './ai';
 import { Book } from './model';
 import { Button, Header, s } from './ui';
 
@@ -114,21 +114,67 @@ export function AiSettings({ back }: {back: () => void}) {
   </>;
 }
 
-export function AnswerKey({ book, back, mark, save }: {
-  book: Book; back: () => void; mark: () => void; save: (key: Record<string,Rubric>) => void;
+export function AnswerKey({
+  book, back, mark, save,
+  scanKey,
+  drafts,
+  draftNotes,
+  scanProgress,
+  scanStatus,
+  scanBusy = false,
+  clearDrafts,
+}: {
+  book: Book;
+  back: () => void;
+  mark: () => void;
+  save: (key: Record<string,Rubric>) => void;
+  scanKey?: (mode: 'fill-empty' | 'overwrite') => void;
+  drafts?: { mode: 'fill-empty' | 'overwrite'; items: Record<string,RubricDraft> };
+  draftNotes?: Record<string,string>;
+  scanProgress?: string;
+  scanStatus?: string;
+  scanBusy?: boolean;
+  clearDrafts?: () => void;
 }) {
-  const [values, setValues] = useState<Record<string,{answer:string; max:string}>>(() =>
+  const [values, setValues] = useState<RubricFormValues>(() =>
     Object.fromEntries(Object.entries(book.answerKey || {}).map(([id,value]) =>
       [id,{answer:value.answer,max:String(value.max)}])));
   const [error,setError] = useState('');
   const creating = !book.saved;
   const ids = book.pages.flatMap((page,i) => (page.starts || []).map((_,q) => questionId(i,q)));
+
+  useEffect(() => {
+    if (!drafts) return;
+    setValues(previous => mergeRubricDrafts(previous, drafts.items, drafts.mode));
+    setError('');
+    clearDrafts?.();
+  }, [clearDrafts, drafts]);
+
   function update(id: string, field: 'answer' | 'max', value: string) {
     setValues(previous => ({
       ...previous,
       [id]: {...(previous[id] ?? {answer:'',max:''}),[field]:value},
     }));
   }
+
+  function requestScan() {
+    if (!scanKey || scanBusy) return;
+    const hasExisting = ids.some(id => !!values[id]?.answer.trim() || !!values[id]?.max.trim());
+    if (!hasExisting) {
+      scanKey('overwrite');
+      return;
+    }
+    Alert.alert(
+      'Mevcut cevap anahtarı alanları var',
+      'Taranan cevap anahtarından çıkarılan rubrikler nasıl uygulansın?',
+      [
+        { text: 'Vazgeç', style: 'cancel' },
+        { text: 'Yalnız boşları doldur', onPress: () => scanKey('fill-empty') },
+        { text: 'Tümünü güncelle', onPress: () => scanKey('overwrite') },
+      ],
+    );
+  }
+
   function commit() {
     const key: Record<string,Rubric> = {};
     for (const id of ids) {
@@ -144,25 +190,44 @@ export function AnswerKey({ book, back, mark, save }: {
     save(key);
   }
   return <>
-    <Header title="Cevap Anahtarı" step={creating ? '2 / 2' : undefined} back={back} />
+    <Header title="Cevap Anahtarı" step={creating ? '2 / 2' : undefined} back={scanBusy ? undefined : back} />
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
+      {!!ids.length && !!scanKey && (
+        <View style={s.card}>
+          <Text style={s.heading}>Cevap anahtarı taraması</Text>
+          <Text style={s.body}>
+            Doldurulmuş cevap anahtarı kâğıtlarını tarayın. Yapay zekâ sorulardaki çözümlerden rubrik ve puan taslağı çıkarıp alanları doldurur; kaydetmeden önce inceleyip düzenleyebilirsiniz.
+          </Text>
+          <Button
+            label={scanBusy ? 'Rubrik çıkarılıyor…' : 'Cevap anahtarı kâğıdını tara'}
+            disabled={scanBusy}
+            onPress={requestScan}
+          />
+          {scanBusy && <ActivityIndicator color="#12635F" />}
+          {!!scanProgress && <Text style={s.body} accessibilityLiveRegion="polite">{scanProgress}</Text>}
+          {!!scanStatus && !scanBusy && <Text style={s.tag}>{scanStatus}</Text>}
+        </View>
+      )}
       <Text style={s.body}>{ids.length
         ? 'Her soru için beklenen cevabı, varsa kısmi puan ölçütlerini ve tam puanı girin. Anahtarı boş sorular okunur ve öğretmen incelemesine bırakılır.'
         : 'Boş sayfanın fotoğrafında her sorunun başladığı satıra dokunarak soru ekleyin.'}</Text>
       {!ids.length && <Button muted label="Soruları işaretle" onPress={mark} />}
       {ids.map(id => <View key={id} style={s.card}>
         <Text style={s.heading}>{id}</Text>
+        {!!draftNotes?.[id] && <Text style={s.tag}>İnceleme notu · {draftNotes[id]}</Text>}
         <Text style={s.body}>Beklenen cevap ve puan ölçütleri</Text>
         <TextInput style={field} value={values[id]?.answer || ''} onChangeText={v => update(id,'answer',v)}
-          multiline maxLength={8000} accessibilityLabel={`${id} beklenen cevap ve puan ölçütleri`} />
+          multiline maxLength={8000} editable={!scanBusy}
+          accessibilityLabel={`${id} beklenen cevap ve puan ölçütleri`} />
         <Text style={s.body}>Tam puan</Text>
         <TextInput style={field} value={values[id]?.max || ''} onChangeText={v => update(id,'max',v)}
-          keyboardType="decimal-pad" accessibilityLabel={`${id} tam puan`} />
+          keyboardType="decimal-pad" editable={!scanBusy}
+          accessibilityLabel={`${id} tam puan`} />
       </View>)}
       {!!error && <Text style={s.warn}>{error}</Text>}
     </ScrollView>
     {(creating || !!ids.length) && <View style={s.footer}>
-      <Button label={creating ? 'Sınavı Kaydet' : 'Cevap anahtarını kaydet'} onPress={commit} />
+      <Button label={creating ? 'Sınavı Kaydet' : 'Cevap anahtarını kaydet'} disabled={scanBusy} onPress={commit} />
     </View>}
   </>;
 }

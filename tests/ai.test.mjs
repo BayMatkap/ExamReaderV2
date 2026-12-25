@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeReading, questionsFor, scoreProposal } from '../src/ai.ts';
+import { mergeRubricDrafts, normalizeReading, normalizeRubricDraft, questionsFor, scoreProposal } from '../src/ai.ts';
 
 test('only accepted, complete crops from the marked template enter the AI queue', () => {
   const page = {decision:'accepted',status:'ok',aligned:'scan',pageMatrix:Array(9).fill(1),crops:['q1']};
@@ -31,4 +31,16 @@ test('doubtful text is masked while legible evidence and confidence are retained
   assert.equal(normalizeReading({status:'uncertain',text:'Tahmin'}).status,'unreadable');
   assert.equal(normalizeReading({status:'uncertain',text:'Küçük ⟦işaret'}).gradingText,undefined);
   assert.equal(normalizeReading({status:'read',text:'[OKUNAMADI]'}).status,'unreadable');
+});
+test('rubric drafts normalize bounds and merge cleanly in overwrite or fill-empty modes', () => {
+  assert.deepEqual(normalizeRubricDraft({answer:'  Dandanakan (7p) + Pasinler (8p)  ',max:'15',note:'  Açık  '}),
+    {answer:'Dandanakan (7p) + Pasinler (8p)',max:15,note:'Açık'});
+  assert.deepEqual(normalizeRubricDraft({answer:'Cevap',max:0,note:''}),{answer:'Cevap',max:null});
+  assert.deepEqual(normalizeRubricDraft({answer:'Cevap',max:1500}),{answer:'Cevap',max:null});
+  const existing = {'S1·1':{answer:'Eski',max:'10'},'S1·2':{answer:'',max:''}};
+  const drafts = {'S1·1':{answer:'Yeni',max:15},'S1·2':{answer:'İkinci',max:14}};
+  assert.deepEqual(mergeRubricDrafts(existing,drafts,'fill-empty'),
+    {'S1·1':{answer:'Eski',max:'10'},'S1·2':{answer:'İkinci',max:'14'}});
+  assert.deepEqual(mergeRubricDrafts(existing,drafts,'overwrite'),
+    {'S1·1':{answer:'Yeni',max:'15'},'S1·2':{answer:'İkinci',max:'14'}});
 });

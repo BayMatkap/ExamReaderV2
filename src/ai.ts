@@ -33,6 +33,35 @@ export const defaults: AISettings = {
   readEffort: 'low', gradeEffort: 'medium',
 };
 export type Rubric = { answer: string; max: number };
+export type RubricDraft = { answer: string; max: number | null; note?: string };
+export type RubricFormValues = Record<string, { answer: string; max: string }>;
+export function normalizeRubricDraft(value: unknown): RubricDraft {
+  const data = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+  const answer = typeof data.answer === 'string' ? data.answer.trim().slice(0, 8000) : '';
+  const rawMax = typeof data.max === 'string' ? Number(data.max.replace(',', '.')) : data.max;
+  const max = typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax > 0 && rawMax <= 1000
+    ? rawMax : null;
+  const note = typeof data.note === 'string' && data.note.trim() ? data.note.trim().slice(0, 500) : undefined;
+  return { answer, max, ...(note ? { note } : {}) };
+}
+export function mergeRubricDrafts(
+  current: RubricFormValues,
+  drafts: Record<string, RubricDraft>,
+  mode: 'fill-empty' | 'overwrite' = 'overwrite',
+): RubricFormValues {
+  const next: RubricFormValues = { ...current };
+  for (const [id, draft] of Object.entries(drafts)) {
+    const existing = next[id] ?? { answer: '', max: '' };
+    const answer = mode === 'fill-empty' && existing.answer.trim()
+      ? existing.answer
+      : draft.answer || existing.answer;
+    const max = mode === 'fill-empty' && existing.max.trim()
+      ? existing.max
+      : draft.max !== null ? String(draft.max) : existing.max;
+    next[id] = { answer, max };
+  }
+  return next;
+}
 export type Reading = {
   status: 'read' | 'blank' | 'uncertain' | 'unreadable';
   text: string;
