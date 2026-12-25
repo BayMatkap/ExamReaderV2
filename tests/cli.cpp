@@ -3,6 +3,14 @@
 #include <iostream>
 int main(int n,char** args) {
     if(n<2) return 1;
+    if(std::string(args[1])=="--scanned") {
+        if(n<6) return 1;
+        std::vector<double> starts;
+        for(int i=6;i<n;++i) starts.push_back(std::stod(args[i]));
+        const std::vector<std::string> other{args[4]};
+        std::cout<<exam::processScanned(args[2],args[3],args[5],starts,other).json()<<"\n";
+        return 0;
+    }
     if(std::string(args[1])=="--track") {
         exam::PageTracker tracker;
         double timestamp;

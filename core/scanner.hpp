@@ -32,4 +32,6 @@ private:
 };
 Result process(const std::string& path, const std::string& blank, const std::string& output,
                const std::vector<double>& starts = {});
+Result processScanned(const std::string& path, const std::string& blank, const std::string& output,
+                      const std::vector<double>& starts, const std::vector<std::string>& otherBlanks);
 }

@@ -10,12 +10,13 @@ export type Probe = {
   sharpness: number;
 };
 export type Attempt = {
-  sourceUri?: string;
+  contentId?: string;
   original: string;
   aligned?: string;
   reference?: string;
   reading?: string;
   crops?: string[];
+  cropStarts?: number[];
   starts?: number[];
   pageMatrix?: number[];
   corners?: number[];
@@ -48,6 +49,7 @@ export type Book = {
   pages: Attempt[];
   history: Attempt[];
   answerKey?: Record<string, Rubric>;
+  aiStarted?: boolean;
   aiResults?: Record<string, QuestionResult>;
 };
 
@@ -61,14 +63,58 @@ export function addAttempt(book: Book, attempt: Attempt, template?: Book): Book 
   ) {
     throw new Error('Geçersiz sayfa');
   }
-  const valid =
+  return appendAttempts(book, [attempt], template);
+}
+
+export function addStudentScan(book: Book, attempts: Attempt[], targets: number[], template: Book): Book {
+  if (book.template !== template.id || !template.saved || !attempts.length || attempts.length > targets.length ||
+      book.history.some((a) => a.decision === 'pending') || new Set(targets).size !== targets.length ||
+      targets.some((page, i) => !template.pages[page] || (i > 0 && page <= targets[i - 1])) ||
+      attempts.some((attempt, i) => attempt.page !== targets[i])) {
+    throw new Error('Tarama sayfaları sınav şablonuyla uyuşmuyor.');
+  }
+  return appendAttempts({ ...book, saved: false }, attempts, template);
+}
+
+function appendAttempts(book: Book, attempts: Attempt[], template?: Book): Book {
+  const sources = new Map<string, number>();
+  for (const page of book.pages) {
+    if (page.contentId) sources.set(page.contentId, page.page);
+  }
+  const events = attempts.map((attempt): Attempt => {
+    const id = attempt.contentId;
+    if (book.template && id && sources.has(id) && sources.get(id) !== attempt.page) {
+      return { ...attempt, status: 'mismatch', reason: 'duplicate', decision: 'rejected' };
+    }
+    if (id) sources.set(id, attempt.page);
+    return { ...attempt, decision: validAttempt(attempt, template?.pages[attempt.page]) ? 'pending' : 'rejected' };
+  });
+  return { ...book, history: [...book.history, ...events] };
+}
+
+function validAttempt(attempt: Attempt, blank?: Attempt) {
+  if (blank && attempt.status === 'review') return !!attempt.original;
+  return (
     attempt.status === 'ok' &&
+    (!blank || attempt.preview !== 'mlkit' || !!attempt.pageMatrix) &&
     (!attempt.pageMatrix || (attempt.pageMatrix.length === 9 && attempt.aligned &&
-      (!book.template || (attempt.reference && attempt.reading &&
-        attempt.crops?.length === (template?.pages[attempt.page].starts?.length ?? 0))))) &&
-    (!book.template || (attempt.aligned && attempt.matrix.length === 9));
-  const event: Attempt = { ...attempt, decision: valid ? 'pending' : 'rejected' };
-  return { ...book, history: [...book.history, event] };
+      (!blank || (attempt.reference && attempt.reading &&
+        attempt.crops?.length === (blank.starts?.length ?? 0))))) &&
+    (!blank || (attempt.aligned && attempt.matrix?.length === 9))
+  );
+}
+
+export function canReviewScan(attempt: Attempt) {
+  return attempt.preview === 'mlkit' && !!attempt.original && attempt.reason !== 'duplicate' &&
+    ['mismatch', 'alignment', 'detail', 'template'].includes(attempt.status);
+}
+
+export function reviewExistingScan(attempt: Attempt): Attempt {
+  return { ...attempt, status: 'review', aligned: attempt.original };
+}
+
+export function cropsMatch(page: Attempt, starts: number[]) {
+  return page.crops?.length === starts.length && starts.every((row, i) => page.cropStarts?.[i] === row);
 }
 
 export function markRow(starts: number[], y: number) {
@@ -79,13 +125,37 @@ export function markRow(starts: number[], y: number) {
 
 export function decide(book: Book, decision: 'accepted' | 'incorrect' | 'retry', starts?: number[]): Book {
   const history = book.history.slice();
-  const last = history.length - 1;
-  if (history[last]?.decision !== 'pending') throw new Error('Onay beklenmiyor');
-  const event = { ...history[last], decision, ...(!book.template && starts ? { starts } : {}) };
-  history[last] = event;
-  const pages = book.pages.slice();
-  if (decision === 'accepted') pages[event.page] = event;
+  const index = history.findIndex(a => a.decision === 'pending');
+  if (index < 0) throw new Error('Onay beklenmiyor');
+  const event = { ...history[index], decision, ...(!book.template && starts ? { starts } : {}) };
+  history[index] = event;
+  const pages = decision === 'accepted'
+    ? [...book.pages.filter(page => page.page !== event.page), event].sort((a, b) => a.page - b.page)
+    : book.pages;
   return { ...book, history, pages };
+}
+
+export function studentPages(work: Book, template: Book) {
+  const latest = new Map(work.history.map(attempt => [attempt.page, attempt]));
+  const approved = new Map(work.pages.map(attempt => [attempt.page, attempt]));
+  return template.pages.map((_, page) => {
+    const event = latest.get(page);
+    const accepted = approved.get(page);
+    return { page, latest: event, approved: accepted,
+      ready: event?.decision === 'accepted' && accepted?.decision === 'accepted' && event.original === accepted.original };
+  });
+}
+
+export function studentReady(work: Book, template: Book) {
+  const expected = template.pages.length;
+  const ids = work.pages.flatMap(attempt => attempt.contentId ? [attempt.contentId] : []);
+  return work.template === template.id && template.saved && expected > 0 && work.pages.length === expected &&
+    new Set(ids).size === ids.length &&
+    new Set(work.pages.map(attempt => attempt.original)).size === expected &&
+    !work.history.some(attempt => attempt.decision === 'pending') &&
+    work.pages.every((attempt, i) => attempt.page === i && !!(attempt.aligned || attempt.original) &&
+      (attempt.status === 'ok' || attempt.status === 'review')) &&
+    studentPages(work, template).every(page => page.ready);
 }
 
 export function stats(book: Book) {

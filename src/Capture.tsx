@@ -28,15 +28,20 @@ import { Button, s, hint } from './ui';
 
 declare const performance: { now(): number };
 
-// true: Google ML Kit Document Scanner API kullanılır; eski VisionCamera + OpenCV akışı devre dışıdır.
-// Geri dönüş için hem burada hem Scanner.kt içindeki USE_MLKIT_DOCUMENT_SCANNER bayrağı false yapılabilir.
-const USE_MLKIT_SCANNER = NativeModules.Scanner?.scannerEngine !== 'legacy';
+export const mlKitEnabled = NativeModules.Scanner?.scannerEngine !== 'legacy';
 
 type Props = {
   page: number;
   blank?: Attempt;
   cancel: () => void;
   commit: (a: Attempt) => Promise<void>;
+};
+
+type SessionProps = {
+  targets: number[];
+  blanks?: Attempt[];
+  cancel: () => void;
+  commit: (attempts: Attempt[]) => Promise<void>;
 };
 
 type ScannerErrorState = {
@@ -101,15 +106,17 @@ function describeScannerError(err: unknown): ScannerErrorState {
   }
 }
 
-export function Capture(props: Props) {
-  if (USE_MLKIT_SCANNER) {
+export function Capture(props: SessionProps) {
+  if (mlKitEnabled) {
     return <MlKitCapture {...props} />;
   }
-  return <LegacyCapture {...props} />;
+  const page = props.targets[0];
+  return <LegacyCapture page={page} blank={props.blanks?.[page]} cancel={props.cancel}
+    commit={attempt => props.commit([attempt])} />;
 }
 
-function MlKitCapture(props: Props) {
-  const { page, blank } = props;
+function MlKitCapture(props: SessionProps) {
+  const { targets, blanks } = props;
   const propsRef = useRef(props);
   propsRef.current = props;
 
@@ -136,14 +143,12 @@ function MlKitCapture(props: Props) {
     setBusy(true);
     setError(null);
     const at = Date.now();
-    const start = performance.now();
     const current = propsRef.current;
 
     try {
       const raw: string = await NativeModules.Scanner.scanDocument(
-        current.blank?.original || '',
-        current.blank?.starts || [],
-        1
+        current.targets.map(page => ({ page, starts: current.blanks?.[page].starts ?? [] })),
+        current.blanks?.map(blank => blank.aligned || blank.original) ?? [],
       );
       if (!mounted.current) return;
       const parsed = JSON.parse(raw);
@@ -151,17 +156,19 @@ function MlKitCapture(props: Props) {
         propsRef.current.cancel();
         return;
       }
-      const result: Attempt = {
-        ...parsed,
-        page: current.page,
+      if (!Array.isArray(parsed.pages) || !parsed.pages.length || parsed.pages.length > current.targets.length ||
+          parsed.pages.some((item: Attempt, i: number) => item?.page !== current.targets[i] || !item.original)) {
+        throw new Error('Tarama sayfaları sınav şablonuyla uyuşmuyor.');
+      }
+      const results: Attempt[] = parsed.pages.map((item: Attempt) => ({
+        ...item,
         mode: 'auto',
         preview: 'mlkit',
         at,
-        width: parsed.width || parsed.imageWidth || 0,
-        height: parsed.height || parsed.imageHeight || 0,
-        ms: Math.round(performance.now() - start),
-      };
-      await propsRef.current.commit(result);
+        width: item.width || item.imageWidth || 0,
+        height: item.height || item.imageHeight || 0,
+      }));
+      await propsRef.current.commit(results);
     } catch (err) {
       if (!mounted.current) return;
       setError(describeScannerError(err));
@@ -177,14 +184,15 @@ function MlKitCapture(props: Props) {
     return () => {
       mounted.current = false;
     };
-  }, [launchScanner, page]);
+  }, [launchScanner]);
+
+  const title = blanks && targets.length > 1
+    ? `${targets.length} sayfayı sırayla tarayın`
+    : `${targets[0] + 1}. sayfayı tarayın`;
 
   if (error) {
     return (
       <View style={s.center}>
-        <Text style={s.tag}>
-          {blank ? 'ÖĞRENCİ KÂĞIDI' : 'BOŞ ŞABLON'} · SAYFA {page + 1}
-        </Text>
         <Text style={s.title}>{error.title}</Text>
         <Text style={s.body}>{error.message}</Text>
         {error.retryable && <Button label="Tekrar dene" onPress={() => void launchScanner()} />}
@@ -195,12 +203,10 @@ function MlKitCapture(props: Props) {
 
   return (
     <View style={s.center}>
-      <Text style={s.tag}>
-        {blank ? 'ÖĞRENCİ KÂĞIDI' : 'BOŞ ŞABLON'} · SAYFA {page + 1}
-      </Text>
-      <Text style={s.title}>Google ML Kit Tarayıcı</Text>
+      <Text style={s.title}>{title}</Text>
       <Text style={s.body}>
-        Belge tarayıcı açılıyor. Kamerayla tarayabilir veya galeriden sayfa seçebilirsiniz.
+        {blanks ? 'Tarama bitince sayfalar şablonla karşılaştırılır.'
+          : 'Kamerayla çekin veya tarayıcıdan bir galeri fotoğrafı seçin.'}
       </Text>
       <ActivityIndicator size="large" color="#12635F" />
       {!busy && <Button label="Tarayıcıyı aç" onPress={() => void launchScanner()} />}

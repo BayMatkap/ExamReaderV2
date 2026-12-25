@@ -74,7 +74,7 @@ export type QuestionResult = Reading & {
 };
 type Page = {
   decision?: string; status: string; aligned?: string;
-  pageMatrix?: number[]; crops?: string[]; starts?: number[];
+  pageMatrix?: number[]; crops?: string[]; starts?: number[]; cropStarts?: number[];
 };
 export const questionId = (page: number, question: number) => `S${page+1}·${question+1}`;
 export function questionsFor(pages: Page[], template: Page[]) {
@@ -82,8 +82,10 @@ export function questionsFor(pages: Page[], template: Page[]) {
     throw new Error('Önce tüm sayfaların hizalamasını onaylayın.');
   return pages.flatMap((page, i) => {
     const count = template[i].starts?.length || 0;
-    if (!count || page.decision !== 'accepted' || page.status !== 'ok' || !page.aligned ||
-        page.pageMatrix?.length !== 9 || page.crops?.length !== count)
+    if (!count || page.decision !== 'accepted' ||
+        (page.status !== 'review' && (page.status !== 'ok' ||
+          (page.pageMatrix?.length !== 9 && page.cropStarts?.length !== count))) ||
+        !page.aligned || page.crops?.length !== count)
       throw new Error(`Sayfa ${i+1} için soru işaretli şablon ve onaylı kırpımlar gerekli.`);
     return page.crops.map((source, q) => ({ id: questionId(i,q), source }));
   });

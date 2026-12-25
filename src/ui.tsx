@@ -14,6 +14,8 @@ export const hint: Record<string, string> = {
   blur: 'Netleşmesi için telefonu sabit tutun',
   detail: 'Basılı ayrıntılar seçilemiyor',
   mismatch: 'Sayfa eşleşmedi. Sırayı ve netliği kontrol edin.',
+  pageOrder: 'Sayfa başka bir şablon sayfasıyla da eşleşiyor. Basılı sayfa numarasını ve sırayı kontrol edin.',
+  duplicate: 'Aynı görüntü başka bir sayfada kullanıldı. Beklenen sayfayı yeniden çekin.',
   alignment: 'Hizalama güvenilir değil. Kâğıdı düzleştirip tüm kenarlarıyla tekrar çekin.',
   boundary: 'Kâğıt sınırı şablondan fazla kaydı. Dört kenarın çevresinde koyu zemin bırakın.',
   canvas: 'Kâğıdın tamamı hizalı görüntüye sığmadı. Kenarlarda boşluk bırakarak yeniden çekin.',
@@ -55,7 +57,10 @@ export function Button({
   );
 }
 
-export function Header({ title, tag, back }: { title: string; tag: string; back?: () => void }) {
+export function Header({ title, tag, back, step, settings, action }: {
+  title: string; tag?: string; back?: () => void; step?: string; settings?: () => void;
+  action?: React.ReactNode;
+}) {
   return (
     <View style={[s.row, { paddingHorizontal: 20, paddingVertical: 14 }]}>
       {back && (
@@ -64,11 +69,18 @@ export function Header({ title, tag, back }: { title: string; tag: string; back?
         </Pressable>
       )}
       <View style={s.fill}>
-        <Text style={s.tag}>{tag}</Text>
+        {!!tag && <Text style={s.tag}>{tag}</Text>}
         <Text numberOfLines={1} style={s.title}>
           {title}
         </Text>
       </View>
+      {!!step && <Text style={s.body}>{step}</Text>}
+      {action}
+      {settings && (
+        <Pressable accessibilityRole="button" accessibilityLabel="API Ayarları" onPress={settings} style={s.iconButton}>
+          <Text style={s.icon}>⚙</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -79,6 +91,12 @@ export const s = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   center: { flex: 1, padding: 24, justifyContent: 'center', gap: 16 },
   content: { paddingHorizontal: 18, paddingBottom: 32, gap: 12 },
+  footer: { paddingHorizontal: 18, paddingTop: 10, paddingBottom: 18 },
+  listRow: { minHeight: 64, paddingVertical: 12, borderBottomColor: '#DFE8E4', borderBottomWidth: 1 },
+  empty: { paddingVertical: 28, textAlign: 'center' },
+  field: { padding: 12, borderRadius: 10, color: '#143735', backgroundColor: '#E8F0ED' },
+  iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  icon: { color: '#165957', fontSize: 26 },
   button: {
     paddingVertical: 14,
     paddingHorizontal: 16,

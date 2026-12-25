@@ -78,6 +78,33 @@ def save(name, image):
     return path
 
 
+def check_scanned_pages():
+    for expected, other, starts in [(1, 2, (.2,)), (2, 1, (.3, .6))]:
+        for captured in [expected, other]:
+            output = args.out / f"scanned-{expected}-{captured}.jpg"
+            raw = subprocess.check_output([
+                args.cli.resolve(), "--scanned", args.out / f"answers{captured}.jpg",
+                args.out / f"form{expected}.jpg", args.out / f"form{other}.jpg", output, *map(str, starts),
+            ], text=True)
+            result = json.loads(raw)
+            if expected == captured:
+                assert result["status"] == "ok", result
+                assert len(result["regions"]) == len(starts), result
+                assert cv.imread(str(output)).shape == (2896, 2048, 3)
+            else:
+                assert result["status"] in ("mismatch", "alignment"), result
+                assert not output.exists()
+            print(f"Scanned page {captured}/{expected}: {result['status']}")
+    output = args.out / "scanned-ambiguous.jpg"
+    raw = subprocess.check_output([
+        args.cli.resolve(), "--scanned", args.out / "answers1.jpg",
+        args.out / "form1.jpg", args.out / "form1.jpg", output,
+    ], text=True)
+    result = json.loads(raw)
+    assert result["status"] == "mismatch" and result["reason"] == "pageOrder", result
+    assert not output.exists()
+
+
 def repeat_capture(image):
     # Mild local curvature, different exposure, and a little optical blur.
     h, w = image.shape[:2]
@@ -95,6 +122,7 @@ else:
     for i in [1,2]:
         save(f"form{i}", form(i))
         save(f"answers{i}", form(i, True))
+    check_scanned_pages()
     blank = save("blank1", photo(form(1)))
     second = save("blank2", photo(form(2)))
     good = photo(form(1,True),True)

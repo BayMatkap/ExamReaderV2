@@ -44,3 +44,22 @@ Java_com_examreader_Engine_check(JNIEnv* env,jobject,jstring path,jstring blank,
         return env->NewStringUTF(R"({"status":"file","corners":[]})");
     }
 }
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_examreader_Engine_checkScanned(JNIEnv* env,jobject,jstring path,jstring blank,jstring output,
+                                       jdoubleArray rows,jobjectArray otherBlanks) {
+    try {
+        std::vector<double> starts(env->GetArrayLength(rows));
+        if(!starts.empty()) env->GetDoubleArrayRegion(rows,0,starts.size(),starts.data());
+        std::vector<std::string> other;
+        for(jsize i=0;i<env->GetArrayLength(otherBlanks);++i) {
+            const auto item=static_cast<jstring>(env->GetObjectArrayElement(otherBlanks,i));
+            other.push_back(text(env,item));
+            env->DeleteLocalRef(item);
+        }
+        const auto result=exam::processScanned(text(env,path),text(env,blank),text(env,output),starts,other);
+        return env->NewStringUTF(result.json().c_str());
+    } catch(...) {
+        return env->NewStringUTF(R"({"status":"file","corners":[]})");
+    }
+}

@@ -1,5 +1,6 @@
 package com.examreader
 
+import android.app.Activity
 import android.content.IntentSender
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -35,7 +36,9 @@ class MainActivity : ReactActivity() {
   }
 
   override fun onDestroy() {
+    val callback = pendingScannerCallback
     pendingScannerCallback = null
+    callback?.invoke(ActivityResult(Activity.RESULT_CANCELED, null))
     super.onDestroy()
   }
 

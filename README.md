@@ -19,7 +19,7 @@ python tools/ai_gateway.py --host 127.0.0.1 --port 8090
 
 Bu komutta yerel portu bir HTTPS ters vekil üzerinden `/v1/` yollarıyla yayınlayın. TLS doğrudan sunucuda da `--cert` ve `--cert-key` seçenekleriyle açılabilir. Telefona güvenilir TLS sertifikası kullanan adresi girin. **Kaydet ve bağlantıyı test et** sunucuyu ve mobil anahtarı sınar.
 
-1. Boş şablonu çekerken soru başlıklarını işaretleyin. Şablonu kaydedip **Cevap anahtarı** ekranında beklenen cevabı, varsa kısmi puan ölçütlerini ve sorunun tam puanını girin.
+1. Boş şablonu çekerken soru başlıklarını işaretleyin. **Cevap Anahtarı** adımında beklenen cevabı, varsa kısmi puan ölçütlerini ve sorunun tam puanını girip sınavı kaydedin.
 2. Öğrenci sayfalarının hizalamasını ve kırpımlarını onaylayın. **Tamamla ve yapay zekâ ile değerlendir** seçeneğinde gönderimi onaylayın.
 3. Çalışmada okunan metinleri ve önerilen puanları inceleyin. Belirsiz okuma, eksik cevap anahtarı veya geçersiz puan öğretmen incelemesine kalır. Bağlantı kesilirse tamamlanan sonuçlar saklanır. **Yapay zekâ ile değerlendir** ile devam edin. Eski işaretsiz şablonlara soru kırpımı oluşturmak için soru başlıkları işaretli yeni bir şablon kullanın.
 
@@ -29,18 +29,18 @@ Tarama ve sayfa arşivi telefonda çalışır. Release APK, JavaScript paketini 
 
 ## Kullanım
 
-1. Uçak modunu açın. Sınavı adlandırıp **Şablon oluştur** seçeneğine dokunun. Sayfanın çevresinde her yönde koyu zemin bırakın.
-2. **Sayfa 1 çek** ile kamerayı açın. Otomatik modda aynı dört köşe beş uygun kare boyunca sabit kalınca bir kez çekilir. Beyaz düğme aynı son kontrolden geçen manuel çekimi başlatır. Kadraj kontrolü sayfanın kimliğini belirlemez.
-3. Boş sayfayı **Düz sayfa** görünümünde kontrol edin. Soru kırpımı istiyorsanız her soru başlığına bir kez dokunun. Tekrar dokunmak çizgiyi kaldırır. Sayfayı ekleyin. **Şablonu kaydet** ile sırayı sabitleyin.
-4. **Öğrenci kâğıdı tara** ile anonim bir çalışma açın. Beklenen sayfanın örneği görünür. Yalnızca bu şablon fotoğrafıyla eşleştirme yapılır. Ret sonrası beklenen sayfa değişmez.
-5. Eşleşmeyi **Üst üste** görünümünde ve sayfa numarasından kontrol edin. Görsel olarak benzer sayfaları yazılım güvenle ayıramayabileceğinden tüm eşleşmelerde öğretmen onayı gerekir. Hatalı hizalama veya sayfa için **Yanlış eşleşme bildir ve tekrar çek** seçeneğini kullanın. Normal tekrarlar için **Yeniden çek** seçeneğini kullanın.
-6. Tüm sayfaları onaylayıp çalışmayı tamamlayın. Kayıtlı sayfayı tekrar çekerseniz önceki fotoğraf yeni çekim onaylanana kadar korunur. Yarım kalan kayıtlar sınavın içinden açılabilir.
+1. **Sınavlar** ekranında **Yeni Sınav Oluştur** seçeneğine dokunun. Sınavı adlandırın. Google Play Hizmetleri ilk kullanımda ML Kit tarama bileşenini indirebilir.
+2. Boş sayfaları sırayla kamerayla çekin veya ML Kit ekranından galeriden alın. Soru kırpımı istiyorsanız düz sayfada her soru başlığına bir kez dokunun. Çizgiyi kaldırmak için tekrar dokunun.
+3. **Devam** ile cevap anahtarını açın. Beklenen cevapları ve puanları girdikten sonra **Sınavı Kaydet** ile öğrenci kâğıtları listesine geçin.
+4. **Öğrenci Kâğıdı Ekle** ile o öğrencinin tüm sayfalarını tek oturumda, boş şablondaki sırayla tarayın. Oturumu kapattığınızda uygulama her görüntüyü beklenen sayfanın şablonuyla karşılaştırır.
+5. **Üst üste** görünümünde baskıların çakıştığını ve basılı sayfa numarasını kontrol edin. Her sayfayı ayrı onaylayın. Hatalı eşleşmeyi bildirin veya sayfayı yeniden çekime ayırın.
+6. Sınav listesindeki öğrenci satırından eksik ya da reddedilen sayfaları tamamlayın. **Yeniden çek** yalnız ilgili sayfayı açar. Önceki fotoğraf yeni çekim onaylanana kadar korunur. Tüm sayfaları onayladıktan sonra çalışmayı tamamlayabilir veya yapay zekâ değerlendirmesini başlatabilirsiniz.
 
 ## Depolama ve ölçümler
 
-Uygulamanın özel `files/papers` dizininde her denemenin ayrı klasörü vardır. `original.jpg` kameranın verdiği JPEG dosyasının değiştirilmemiş kopyasıdır. Android sürücüsü eşzamanlı akışların çözünürlüğünü sınırlayabilir. 0.1.4 ile `aligned.jpg` hem şablonda hem öğrenci çekiminde aynı 2048 × 2896 düzlemindedir. Öğrenci dosyasında `aligned-read.png` okuma kopyası, `aligned-qN.png` o sayfanın N. işaretinden başlayan kırpımdır. İşaretsiz eski şablonlarda tam sayfa üretilir. `result.json` içinde `matrix` öğrenci fotoğrafından boş fotoğrafın EXIF yönü düzeltilmiş koordinatlarına, `pageMatrix` ilgili fotoğraftan düz sayfaya dönüşümdür. `regions` alanı piksel cinsinden [x,y,genişlik,yükseklik] listesi verir. `index.json` atomik olarak güncellenir. Denemeler ve türevler depolama kullanır. Verileri temizlemek tüm arşivi siler.
+Uygulamanın özel `files/papers` dizininde her denemenin ayrı klasörü vardır. `original.jpg`, ML Kit'in döndürdüğü JPEG'in kopyasıdır. Öğrenci çekiminde `aligned.jpg` ve şablon önizlemesi aynı 2048 × 2896 düzlemindedir. `aligned-read.png` okuma kopyası, `aligned-qN.png` o sayfanın N. işaretinden başlayan kırpımdır. `result.json` içinde `matrix` öğrenci fotoğrafından boş sayfaya, `pageMatrix` öğrenci fotoğrafından düz sayfaya dönüşümdür. `regions` alanı piksel cinsinden [x,y,genişlik,yükseklik] listesi verir. `index.json` atomik olarak güncellenir. Denemeler ve türevler depolama kullanır. Verileri temizlemek tüm arşivi siler.
 
-**Ölçümler** kartına dokunarak denemeleri açın. İlk denemede doğruluk, ilk fotoğrafı doğru olarak onaylanan sayfaların ilk denemesi değerlendirilmiş sayfalara oranıdır. Yanlış kabul, algoritmanın geçirdiği ve öğretmenin yanlış diye işaretlediği adaydır. Yeniden çekim, her sayfada ilk çekimden sonraki fotoğraf sayısıdır. Süre deklanşör komutundan yerel işleme ve görüntü yazımının bitmesine kadardır. Öğretmenin karar süresi dahil değildir.
+Öğrenci ayrıntısında **Ölçümler** kartına dokunarak denemeleri açın. İlk denemede doğruluk, ilk fotoğrafı doğru olarak onaylanan sayfaların ilk denemesi değerlendirilmiş sayfalara oranıdır. Yanlış kabul, algoritmanın geçirdiği ve öğretmenin yanlış diye işaretlediği adaydır. Yeniden çekim, her sayfada ilk çekimden sonraki fotoğraf sayısıdır. ML Kit çekimlerinde süre, oturum kapandıktan sonra ilgili sayfanın yerelde işlenmesini ve yazılmasını kapsar.
 
 ## Derleme
 

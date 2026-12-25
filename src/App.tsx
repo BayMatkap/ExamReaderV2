@@ -10,39 +10,45 @@ import {
   StatusBar,
   StyleSheet,
   Text,
-  TextInput,
   View,
   useWindowDimensions,
 } from 'react-native';
-import { Capture } from './Capture';
-import { Attempt, Book, addAttempt, decide, stats, markRow } from './model';
+import { Capture, mlKitEnabled } from './Capture';
+import { Attempt, Book, addAttempt, addStudentScan, canReviewScan, cropsMatch, decide, stats, markRow, reviewExistingScan, studentPages, studentReady } from './model';
 import { Button, Header, hint, s } from './ui';
 import Svg, { Polygon, Rect } from 'react-native-svg';
 import { AiSettings, AnswerKey, errorMessage, gateway } from './AiScreens';
-import { normalizeReading, questionsFor, scoreProposal } from './ai';
+import { normalizeReading, questionId, questionsFor, scoreProposal } from './ai';
 import type { QuestionResult, Reading } from './ai';
+import { ExamDetail, ExamEditor, ExamSetup, Shelf, photoUri } from './ExamScreens';
 
 const local = NativeModules.Scanner;
-const uri = (path: string) => ({ uri: 'file://' + path });
 
 function Review({
   event,
   blank,
+  busy,
+  editing = false,
   resolve,
 }: {
   event: Attempt;
   blank?: Attempt;
+  busy: boolean;
+  editing?: boolean;
   resolve: (decision: 'accepted' | 'incorrect' | 'retry', starts?: number[]) => void;
 }) {
-  const [layer, setLayer] = useState(0);
+  const manual = event.status === 'review';
+  const [layer, setLayer] = useState(blank && !manual ? 1 : 0);
   const { height: h, width: w } = useWindowDimensions();
-  const [starts, setStarts] = useState<number[]>([]);
+  const [starts, setStarts] = useState<number[]>(event.starts ?? []);
   const reference = event.reference || blank?.aligned || blank?.original;
-  const marking = !blank && !!event.aligned && layer === 0;
-  const width = Math.min(w - 48, h * 0.49);
-  const height = width * 2896 / 2048;
+  const marking = !blank && layer === 0;
+  const aspect = !blank && event.preview === 'mlkit' && event.width > 0 && event.height > 0
+    ? event.width / event.height : 2048 / 2896;
+  const width = Math.min(w - 48, h * 0.69 * aspect);
+  const height = width / aspect;
   const tabs = blank
-    ? ['Hizalı', 'Üst üste', 'Şablon', 'Orijinal', ...(event.reading ? ['Okuma'] : [])]
+    ? [manual ? 'Tarama' : 'Hizalı', manual ? '' : 'Üst üste', 'Şablon', 'Orijinal', ...(event.reading ? ['Okuma'] : [])]
     : ['Düz sayfa', '', '', 'Orijinal'];
   if (__DEV__ && event.corners?.length === 8) tabs[5] = 'Kenarlar';
   if (__DEV__ && event.regions?.length) tabs[6] = 'Soru kutuları';
@@ -59,8 +65,15 @@ function Review({
   return (
     <ScrollView contentContainerStyle={s.content}>
       <Text style={s.heading}>
-        Sayfa {event.page + 1} · {blank ? 'Hizalamayı kontrol edin' : 'Boş sayfayı kontrol edin'}
+        {event.page + 1}. sayfa · {blank ? 'Sayfayı kontrol edin' : 'Soru başlangıçlarını işaretleyin'}
       </Text>
+      {!blank && <Text style={s.body}>
+        Fotoğrafta her sorunun başladığı satıra bir kez dokunun. Numaralı çizgiye tekrar dokunarak kaldırabilirsiniz.
+        {' '}{starts.length} soru işaretli.
+      </Text>}
+      {manual && <Text style={s.warn}>
+        Otomatik hizalama doğrulanamadı. Şablona bakıp doğru sayfa olduğunu ve metnin okunabildiğini kontrol edin.
+      </Text>}
       <Pressable
         disabled={!marking}
         onPress={(e) => {
@@ -68,11 +81,11 @@ function Review({
           setStarts((rows) => markRow(rows, y));
         }}
         style={{ width, height, alignSelf: 'center' }}>
-        <Image resizeMode="contain" source={uri(path)} style={StyleSheet.absoluteFill} />
+        <Image resizeMode="contain" source={photoUri(path)} style={StyleSheet.absoluteFill} />
         {layer === 1 && reference && (
           <Image
             resizeMode="contain"
-            source={uri(reference)}
+            source={photoUri(reference)}
             style={[StyleSheet.absoluteFill, { opacity: 0.5 }]}
           />
         )}
@@ -86,19 +99,13 @@ function Review({
                 stroke={index%2 ? '#D57200' : '#169565'} strokeWidth={10} />)}
           </Svg>
         )}
-        {marking && starts.map((y) => (
+        {marking && starts.map((y, index) => (
           <View key={y} pointerEvents="none" style={{
             position: 'absolute', left: 0, right: 0, top: y * height,
             borderTopColor: '#07866D', borderTopWidth: 2
-          }} />
+          }}><Text style={{ alignSelf: 'flex-start', backgroundColor: '#12635F', color: '#fff' }}> {index + 1} </Text></View>
         ))}
       </Pressable>
-      {marking && (
-        <Text style={s.body}>
-          Soru kırpımı için her soru başlığına dokunun. Çizgiye tekrar dokunarak kaldırın.
-          {' '}{starts.length ? starts.length + ' soru işaretli.' : 'İsteğe bağlı.'}
-        </Text>
-      )}
       {event.aligned && (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
           {tabs.map((title, i) => title ? (
@@ -121,95 +128,26 @@ function Review({
       {layer === 4 && event.crops?.map((crop, i) => (
         <View key={crop}>
           <Text style={s.tag}>Sayfa içi kırpım {i + 1}</Text>
-          <Image resizeMode="contain" source={uri(crop)} style={{ height: 186 }} />
+          <Image resizeMode="contain" source={photoUri(crop)} style={{ height: 186 }} />
         </View>
       ))}
-      <Text style={s.body}>
-        {blank
-          ? 'Sayfa sırasını ve baskıların çakıştığını doğrulayın. Benzer sayfaları numarasından kontrol edin.'
-          : 'Tüm sayfa ve basılı ayrıntılar net görünmeli.'}
-      </Text>
-      <Text style={s.tag}>
-        {event.width} × {event.height} / {event.ms} ms
-      </Text>
+      {blank && !manual && <Text style={s.body}>Sayfa sırasını ve baskıların çakıştığını doğrulayın.</Text>}
       <Button
-        label={blank ? 'Doğru hizalandı · Kabul et' : 'Sayfayı ekle'}
+        label={blank ? 'Doğru sayfa · Onayla' : editing ? 'İşaretleri kaydet' : 'Sayfayı kaydet'}
+        disabled={busy}
         onPress={() => resolve('accepted', starts)}
       />
       {blank && (
         <Button
           muted
-          label="Yanlış eşleşme bildir ve tekrar çek"
+          label="Yanlış eşleşme bildir"
+          disabled={busy}
           onPress={() => resolve('incorrect')}
         />
       )}
-      <Button muted label="Yeniden çek" onPress={() => resolve('retry')} />
+      {!editing && <Button muted label={blank ? 'Yeniden çekilecek' : 'Yeniden çek'} disabled={busy}
+        onPress={() => resolve('retry')} />}
     </ScrollView>
-  );
-}
-
-function Shelf({
-  books,
-  open,
-  create,
-  ai,
-}: {
-  books: Book[];
-  open: (id: string) => void;
-  create: (title: string) => void;
-  ai: () => void;
-}) {
-  const [title, setTitle] = useState('');
-  return (
-    <>
-      <Header tag={`MOBİL TARAMA  ·  ${local.version}`} title="ExamReader" />
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
-        <Button label="Yapay zekâ ayarları" muted onPress={ai} />
-        <View style={s.card}>
-          <Text style={s.heading}>Yeni sınav</Text>
-          <Text style={s.body}>
-            Önce boş sayfaları sırayla çekin. Her öğrenci için aynı şablonu kullanabilirsiniz.
-          </Text>
-          <TextInput
-            placeholder="Sınav adı"
-            placeholderTextColor="#61807C"
-            maxLength={60}
-            value={title}
-            onChangeText={setTitle}
-            style={{ padding: 12, color: '#143735', backgroundColor: '#EFF5F2', borderRadius: 12 }}
-          />
-          <Button
-            label="+   Şablon oluştur"
-            onPress={() =>
-              create(title.trim() || 'Sınav ' + (books.filter((b) => !b.template).length + 1))
-            }
-          />
-        </View>
-        {books.length > 0 && <Text style={s.section}>SINAVLARIM</Text>}
-        {books
-          .filter((b) => !b.template)
-          .map((b) => (
-            <Pressable key={b.id} style={[s.card, s.row]} onPress={() => open(b.id)}>
-              {b.pages.length > 0 && (
-                <Image
-                  source={uri(b.pages[0].aligned || b.pages[0].original)}
-                  style={{ width: 56, height: 72, borderRadius: 8 }}
-                />
-              )}
-              <View style={s.fill}>
-                <Text style={s.heading}>{b.title}</Text>
-                <Text style={s.body}>
-                  {b.pages.length} sayfa ·{' '}
-                  {b.saved
-                    ? books.filter((d) => d.template === b.id).length + ' çalışma'
-                    : 'Taslak'}
-                </Text>
-              </View>
-              <Text style={s.title}>›</Text>
-            </Pressable>
-          ))}
-      </ScrollView>
-    </>
   );
 }
 
@@ -231,7 +169,7 @@ function Summary({ book }: { book: Book }) {
       </Text>
       {expanded &&
         book.history.map((a, i) => (
-          <Text style={s.body} key={a.original}>
+          <Text style={s.body} key={i}>
             {i + 1}. Sayfa {a.page + 1} · {a.mode === 'auto' ? 'Otomatik' : 'Manuel'} · {a.ms} ms
             {a.firstFrameMs !== undefined && ` · İlk çerçeve ${a.firstFrameMs} ms`}
             {a.frameLosses !== undefined && ` · ${a.frameLosses} çerçeve kaybı`}
@@ -253,16 +191,18 @@ function Summary({ book }: { book: Book }) {
 export default function App() {
   const [books, setBooks] = useState<Book[]>();
   const [id, open] = useState<string>();
-  const [target, aim] = useState<number>();
+  const [targets, aim] = useState<number[]>();
   const [error, setError] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [panel, setPanel] = useState<'ai' | 'key'>();
+  const [panel, setPanel] = useState<'ai' | 'key' | 'edit'>();
+  const [markPage, setMarkPage] = useState<number>();
   const [progress, setProgress] = useState('');
+  const [processing, setProcessing] = useState<string>();
   const runningAi = useRef(false);
   const writing = useRef(false);
   const book = books?.find((b) => b.id === id);
   const template = books?.find((b) => b.id === book?.template);
-  const last = book?.history[book.history.length - 1];
+  const pending = book?.history.find(attempt => attempt.decision === 'pending');
   function load() {
     setError(false);
     local
@@ -274,12 +214,15 @@ export default function App() {
   function back() {
     open(book?.template);
   }
+  function closePanel() {
+    if (markPage !== undefined) setMarkPage(undefined);
+    else setPanel(panel === 'key' && book?.saved ? 'edit' : undefined);
+  }
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (runningAi.current) return true;
-      if (panel) { setPanel(undefined); return true; }
+      if (panel) { closePanel(); return true; }
       if (!book) return false;
-      if (!writing.current && target === undefined) back();
+      if (!writing.current && !targets) back();
       return true;
     });
     return () => sub.remove();
@@ -303,22 +246,30 @@ export default function App() {
       setSaving(false);
     }
   }
-  function create(title: string, ref?: string) {
+  function capture(pages: number[]) {
+    if (pages.length && !runningAi.current) aim(mlKitEnabled ? pages : pages.slice(0, 1));
+  }
+
+  function create(title: string, exam?: Book) {
     void save({
       id: String(Date.now()),
-      template: ref,
+      template: exam?.id,
       title,
       saved: false,
       pages: [],
       history: [],
-    });
+    }, exam ? () => capture(exam.pages.map((_, page) => page)) : undefined);
   }
 
   async function runAi(work: Book, blank: Book) {
     if (!books || runningAi.current || writing.current) return;
+    const currentWork = books.find(item => item.id === work.id);
+    const currentBlank = books.find(item => item.id === blank.id);
+    if (!currentWork || !currentBlank || !studentReady(currentWork, currentBlank)) return;
     runningAi.current = true;
+    setProcessing(work.id);
     setProgress('Onaylı soru kırpımları denetleniyor…');
-    let current = work;
+    let current = currentWork;
     let archive = books;
     async function checkpoint(next: Book) {
       const updated = archive.map(item => item.id === next.id ? next : item);
@@ -328,15 +279,26 @@ export default function App() {
       setBooks(updated);
     }
     try {
-      const jobs = questionsFor(work.pages,blank.pages);
       const settings = JSON.parse(await gateway.load());
       if (!settings.url || !settings.hasKey) throw new Error('Ana menüden yapay zekâ bağlantısını ayarlayın.');
+      const pages = [];
+      for (const [i, page] of currentWork.pages.entries()) {
+        const starts = currentBlank.pages[i].starts ?? [];
+        if (!starts.length) throw new Error(`${i + 1}. sayfada soru başlangıçlarını işaretleyin.`);
+        if (cropsMatch(page, starts)) pages.push(page);
+        else {
+          const aligned = page.aligned || page.original;
+          const crops: string[] = JSON.parse(await local.cropQuestions(aligned, starts));
+          pages.push({ ...page, aligned, crops, cropStarts: starts });
+        }
+      }
+      const jobs = questionsFor(pages,currentBlank.pages);
       const readProfile = JSON.stringify([3,settings.url,settings.readProvider,settings.readModel,settings.readEffort]);
       const gradeProfile = JSON.stringify([3,settings.url,settings.gradeProvider,settings.gradeModel,settings.gradeEffort]);
-      if (!current.saved) await checkpoint({...current,saved:true});
+      await checkpoint({ ...current, pages, saved: true, aiStarted: true });
       for (const [index,job] of jobs.entries()) {
         setProgress(`${index+1}/${jobs.length} · ${job.id}`);
-        const rubric = blank.answerKey?.[job.id];
+        const rubric = currentBlank.answerKey?.[job.id];
         const previous = current.aiResults?.[job.id];
         const sameSource = previous?.source === job.source && previous.readProfile === readProfile;
         if (sameSource && previous.gradeProfile === gradeProfile && previous.score !== null && rubric &&
@@ -362,11 +324,24 @@ export default function App() {
       Alert.alert('Yapay zekâ işlemi durdu',errorMessage(error));
     } finally {
       setProgress('');
+      setProcessing(undefined);
       runningAi.current = false;
     }
   }
 
   function askAi(work: Book, blank: Book) {
+    if (!studentReady(work, blank)) return;
+    const unmarked = blank.pages.findIndex(page => !page.starts?.length);
+    if (unmarked >= 0) {
+      Alert.alert('Soru başlangıçlarını işaretleyin',
+        `${unmarked + 1}. boş sayfanın fotoğrafında her sorunun başladığı satıra dokunun.`,
+        [{text:'Vazgeç',style:'cancel'}, {text:'Soruları işaretle',onPress:() => {
+          open(blank.id);
+          setPanel('edit');
+          setMarkPage(unmarked);
+        }}]);
+      return;
+    }
     Alert.alert('Yapay zekâ ile değerlendir',
       'Onaylanmış soru kırpımları ve cevap anahtarı, okuma ve puan önerisi için ayarladığınız sunucuya gönderilir.',
       [{text:'Vazgeç',style:'cancel'},{text:'Gönder ve değerlendir',onPress:() => void runAi(work,blank)}]);
@@ -382,130 +357,119 @@ export default function App() {
       );
     if (!books) return <ActivityIndicator style={s.fill} />;
     if (panel === 'ai') return <AiSettings back={() => setPanel(undefined)} />;
-    if (panel === 'key' && book) return <AnswerKey book={book} back={() => setPanel(undefined)}
-      save={answerKey => { void save({...book,answerKey},() => setPanel(undefined)); }} />;
-    if (!book) return <Shelf books={books} open={open} create={create} ai={() => setPanel('ai')} />;
-    if (target !== undefined)
-      return (
-        <Capture
-          page={target}
-          blank={template?.pages[target]}
-          cancel={() => aim(undefined)}
-          commit={(a) => save(addAttempt(book, a, template), () => aim(undefined))}
-        />
-      );
-    const students = books.filter((b) => b.template === id);
-    const next = book.pages.length;
-    const more = !template || next < template.pages.length;
-    const header = (
-      <Header back={back} tag={template ? template.title : 'BOŞ ŞABLON'} title={book.title} />
+    if (panel === 'edit' && book) {
+      if (markPage !== undefined) {
+        const event = book.pages[markPage];
+        return <>
+          <Header title="Soruları İşaretle" back={closePanel} />
+          <Review key={event.original} event={event} editing busy={!!processing}
+            resolve={(_, rows = []) => {
+              const answerKey = { ...book.answerKey };
+              event.starts?.forEach((_, i) => { delete answerKey[questionId(markPage, i)]; });
+              rows.forEach((row, i) => {
+                const oldIndex = event.starts?.indexOf(row) ?? -1;
+                const rubric = oldIndex >= 0 ? book.answerKey?.[questionId(markPage, oldIndex)] : undefined;
+                if (rubric) answerKey[questionId(markPage, i)] = rubric;
+              });
+              const pages = book.pages.map((page, i) => i === markPage ? { ...page, starts: rows } : page);
+              void save({ ...book, pages, answerKey }, () => setMarkPage(undefined));
+            }} />
+        </>;
+      }
+      return <ExamEditor exam={book} back={closePanel} mark={setMarkPage}
+        answerKey={() => setPanel('key')} />;
+    }
+    if (panel === 'key' && book) return (
+      <AnswerKey book={book} back={closePanel}
+        mark={() => setPanel('edit')}
+        save={answerKey => { void save({ ...book, answerKey, saved: true }, closePanel); }} />
     );
-    if (last?.decision === 'pending')
-      return (
-        <>
-          {header}
-          <Review
-            event={last}
-            blank={template?.pages[last.page]}
-            resolve={(decision, starts) =>
-              save(decide(book, decision, starts), () => {
-                if (decision !== 'accepted') aim(last.page);
-              })
-            }
-          />
-        </>
+    if (!book) return (
+      <Shelf books={books} open={open} settings={() => setPanel('ai')} busy={!!processing}
+        create={() => create('Sınav ' + (books.filter(item => !item.template).length + 1))} />
+    );
+    if (book.template && !template) return (
+      <>
+        <Header title={book.title} back={() => open(undefined)} />
+        <Text style={[s.warn, s.content]}>Bu sınavın şablonu açılamadı.</Text>
+      </>
+    );
+    if (targets) return (
+      <Capture targets={targets} blanks={template?.pages} cancel={() => aim(undefined)}
+        commit={attempts => save(template
+          ? addStudentScan(book, attempts, targets, template)
+          : addAttempt(book, attempts[0]), () => aim(undefined))} />
+    );
+    if (pending) return (
+      <>
+        <Header back={back} tag={template?.title} title={template ? book.title : 'Boş Sayfalar'}
+          step={template ? undefined : '1 / 2'} />
+        <Review key={pending.original} event={pending} blank={template?.pages[pending.page]} busy={!!processing}
+          resolve={(decision, starts) => void save(decide(book, decision, starts), () => {
+            if (!template && decision !== 'accepted') capture([pending.page]);
+          })} />
+      </>
+    );
+    if (!template) {
+      if (!book.saved) return (
+        <ExamSetup key={book.id} exam={book} back={back} busy={!!processing} gallery={mlKitEnabled}
+          capture={(title, page) => {
+            if (title === book.title) capture([page]);
+            else void save({ ...book, title }, () => capture([page]));
+          }}
+          next={title => {
+            if (title === book.title) setPanel('key');
+            else void save({ ...book, title }, () => setPanel('key'));
+          }} />
       );
-    const failed = last && last.decision !== 'accepted' && !book.saved;
+      const students = books.filter(work => work.template === book.id);
+      return <ExamDetail exam={book} students={students} open={open} back={back} processing={processing}
+        edit={() => setPanel('edit')}
+        add={() => create('Öğrenci ' + String(students.length + 1).padStart(2, '0'), book)} />;
+    }
+
+    const pages = studentPages(book, template);
+    const missing = pages.filter(page => !page.ready).map(page => page.page);
+    const ready = studentReady(book, template);
+    const received = pages.filter(page => page.latest || page.approved).length;
     return (
       <>
-        {header}
+        <Header back={back} tag={template.title} title={book.title} />
         <ScrollView contentContainerStyle={s.content}>
-          {failed && (
+          {missing.length > 0 && (
             <View style={s.card}>
-              <Text style={s.warn}>
-                Sayfa {last.page + 1} ·{' '}
-                {hint[last.reason || last.status] || 'Tekrar çekin'}
-              </Text>
-              {book.pages[last.page] && <Text style={s.body}>Önceki sayfa korunuyor.</Text>}
-              {__DEV__ && !!last.imageWidth && !!last.imageHeight && (
-                <View style={{ height: 230 }}>
-                  <Image resizeMode="contain" source={uri(last.original)} style={StyleSheet.absoluteFill} />
-                  <Svg pointerEvents="none" style={StyleSheet.absoluteFill}
-                    viewBox={`0 0 ${last.imageWidth} ${last.imageHeight}`}>
-                    {!!last.corners?.length && <Polygon points={last.corners.join(' ')}
-                      fill="none" stroke="#FFB654" strokeWidth={14} />}
-                  </Svg>
-                </View>
-              )}
-              <Button
-                label={'Sayfa ' + (last.page + 1) + ' için tekrar dene'}
-                onPress={() => aim(last.page)}
-              />
+              <Text style={s.heading}>{received}/{pages.length} sayfa alındı</Text>
+              <Text style={s.body}>Beklenen sıra · {missing.map(page => page + 1).join(', ')}</Text>
+              <Button label={missing.length === pages.length && mlKitEnabled
+                ? 'Öğrenci kâğıdını tara'
+                : mlKitEnabled && missing.length > 1 ? 'Eksik sayfaları tara' : 'Sayfayı tara'}
+                disabled={!!processing} onPress={() => capture(missing)} />
             </View>
           )}
-          {!book.saved && (
+          {ready && !book.saved && (
             <>
-              {more && (!failed || last.page !== next) && (
-                <View style={s.card}>
-                  <Text style={s.heading}>
-                    {template
-                      ? 'Beklenen sayfa ' + (next + 1) + ' / ' + template.pages.length
-                      : 'Boş sayfa ' + (next + 1)}
-                  </Text>
-                  {template && (
-                    <Image
-                      source={uri(template.pages[next].aligned || template.pages[next].original)}
-                      resizeMode="contain"
-                      style={{ height: 145, backgroundColor: '#E1EAE7', borderRadius: 10 }}
-                    />
-                  )}
-                  <Button label={'Sayfa ' + (next + 1) + ' çek'} onPress={() => aim(next)} />
-                </View>
-              )}
-              {next > 0 && (!template || !more) && (
-                <Button
-                  label={template ? 'Çalışmayı tamamla' : 'Şablonu kaydet · ' + next + ' sayfa'}
-                  onPress={() => save({ ...book, saved: true })}
-                />
-              )}
-              {template && !more && (
-                <Button muted label="Tamamla ve yapay zekâ ile değerlendir" onPress={() => askAi(book,template)} />
-              )}
+              <Button label="Çalışmayı tamamla" disabled={!!processing}
+                onPress={() => void save({ ...book, saved: true })} />
+              <Button muted label="Tamamla ve yapay zekâ ile değerlendir" disabled={!!processing}
+                onPress={() => askAi(book, template)} />
             </>
           )}
-          {book.saved && !template && (
-            <>
-              <Button muted label="Cevap anahtarı" onPress={() => setPanel('key')} />
-              <Button
-                label="+   Öğrenci kâğıdı tara"
-                onPress={() => create('Çalışma ' + (students.length + 1), id)}
-              />
-              {students.map((b) => (
-                <Pressable key={b.id} style={[s.card, s.row]} onPress={() => open(b.id)}>
-                  <Text style={[s.heading, s.fill]}>{b.title}</Text>
-                  <Text style={s.body}>
-                    {b.pages.length}/{next} · {b.saved ? 'Bitti' : 'Devam et'} ›
-                  </Text>
-                </Pressable>
-              ))}
-            </>
-          )}
-          {book.saved && template && (
+          {ready && book.saved && (
             <View style={s.card}>
               <Text style={s.heading}>Okuma ve puan önerileri</Text>
-              <Button label="Yapay zekâ ile değerlendir" disabled={!!progress} onPress={() => askAi(book,template)} />
-              {!!progress && <Text style={s.body} accessibilityLiveRegion="polite">{progress}</Text>}
-              {Object.values(book.aiResults || {}).filter(result => book.pages.some(
-                page => page.crops?.includes(result.source))).map(result => {
+              <Button label="Yapay zekâ ile değerlendir" disabled={!!processing} onPress={() => askAi(book, template)} />
+              {processing === book.id && <Text style={s.body} accessibilityLiveRegion="polite">{progress}</Text>}
+              {Object.values(book.aiResults || {}).filter(result => book.pages.some((page, i) =>
+                cropsMatch(page, template.pages[i].starts ?? []) && page.crops?.includes(result.source))).map(result => {
                 const rubric = template.answerKey?.[result.id];
                 const current = rubric && result.rubric &&
                   rubric.max === result.rubric.max && rubric.answer === result.rubric.answer;
-                return <View key={result.id} style={{gap:4}}>
+                return <View key={result.id} style={{ gap: 4 }}>
                   <Text style={s.heading}>{result.id} · {current && result.score !== null
                     ? `${result.score}/${rubric.max} öneri` : 'İnceleme gerekli'}</Text>
                   {!!result.text && <Text style={s.body}>{result.text}</Text>}
                   {result.model_confidence !== undefined && <Text style={s.tag}>
-                    Modelin okuma güveni %{Math.round(result.model_confidence*100)}
+                    Modelin okuma güveni %{Math.round(result.model_confidence * 100)}
                   </Text>}
                   {!!result.doubts?.length && <Text style={s.tag}>
                     {result.doubts.map(doubt => doubt.reason).join(' · ')}
@@ -515,38 +479,37 @@ export default function App() {
               })}
             </View>
           )}
-          {book.history.length > 0 && <Summary book={book} />}
-          {next > 0 && <Text style={s.section}>KAYITLI SAYFALAR</Text>}
-          {book.pages.map((a, i) => (
-            <View key={a.original} style={[s.card, s.row]}>
-              <Image
-                source={uri(a.aligned || a.original)}
-                resizeMode="contain"
-                style={{ width: 78, height: 100, backgroundColor: '#DEE9E6', borderRadius: 8 }}
-              />
-              <View style={s.fill}>
-                <Text style={s.heading}>Sayfa {i + 1}</Text>
-                <Text style={s.body}>
-                  {a.ms} ms · {a.width} × {a.height}
-                </Text>
-                {(!book.saved || template) && (
-                  <Button
-                    muted
-                    label="Yeniden çek"
-                    onPress={() =>
-                      book.saved ? save({ ...book, saved: false }, () => aim(i)) : aim(i)
-                    }
-                  />
-                )}
+          <Text style={s.heading}>Sayfalar</Text>
+          {pages.map(({ page, approved, latest, ready: accepted }) => {
+            const image = approved || latest;
+            const issue = !latest ? 'Eksik sayfa'
+              : latest.decision === 'rejected' ? hint[latest.reason || latest.status] || 'Yeniden çekim gerekli'
+              : 'Yeniden çekim gerekli';
+            return (
+              <View key={page} style={[s.listRow, s.row]}>
+                {image && <Image source={photoUri(image.aligned || image.original)} resizeMode="contain"
+                  style={{ width: 72, height: 96, backgroundColor: '#E8F0ED', borderRadius: 8 }} />}
+                <View style={s.fill}>
+                  <Text style={s.heading}>{page + 1}. sayfa</Text>
+                  <Text style={accepted ? s.body : s.warn}>{accepted ? 'Onaylandı' : issue}</Text>
+                  {approved && !accepted && <Text style={s.body}>Önceki çekim kayıtlı.</Text>}
+                  {latest?.decision === 'rejected' && canReviewScan(latest) && (
+                    <Button muted label="Çekimi incele" disabled={!!processing}
+                      onPress={() => void save(addStudentScan(book, [reviewExistingScan(latest)], [page], template))} />
+                  )}
+                </View>
+                <Button muted label={latest ? 'Yeniden çek' : 'Sayfayı çek'} disabled={!!processing}
+                  onPress={() => capture([page])} />
               </View>
-            </View>
-          ))}
+            );
+          })}
+          {book.history.length > 0 && <Summary book={book} />}
         </ScrollView>
       </>
     );
   }
   return (
-    <View style={s.screen} pointerEvents={saving || !!progress ? 'none' : 'auto'}>
+    <View style={s.screen} pointerEvents={saving ? 'none' : 'auto'}>
       <StatusBar barStyle="dark-content" backgroundColor="#F3F6F4" />
       {render()}
       {saving && <ActivityIndicator style={StyleSheet.absoluteFill} />}

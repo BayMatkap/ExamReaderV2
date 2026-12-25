@@ -517,11 +517,19 @@ struct Page {
     Result result;
     Mat image, transform, descriptors;
     std::vector<KeyPoint> points;
-    explicit Page(const Mat& color, const Mat& mask=Mat()) {
+    explicit Page(const Mat& color, const Mat& mask=Mat(), bool croppedScan=false) {
         Mat gray;
         cvtColor(color,gray,COLOR_BGR2GRAY);
-        result=detect(gray,false);
-        image=rectify(gray,result,false,transform);
+        if(croppedScan) {
+            if(gray.cols<2 || gray.rows<2) { result.status="file"; return; }
+            result.status="ok";
+            result.corners={{0,0},{float(gray.cols-1),0},{float(gray.cols-1),float(gray.rows-1)},{0,float(gray.rows-1)}};
+            transform=getPerspectiveTransform(result.corners,corners);
+            warpPerspective(gray,image,transform,size);
+        } else {
+            result=detect(gray,false);
+            image=rectify(gray,result,false,transform);
+        }
         if(result.status!="ok") return;
         SIFT::create(2400,3,.025)->detectAndCompute(image,mask,points,descriptors);
         if(points.size()<12) result.status="detail";
@@ -737,34 +745,8 @@ static Mat fitSheetToCanvas(const Result& r, const Mat& referencePlane, const Qu
                               0,scale,(canvas.height-scale*full.height)*.5-scale*full.y,0,0,1);
 }
 
-static bool render(Mat& color, Result& r, const std::string& output,
-                   const std::vector<double>& starts, bool student) {
-    Quad footprint;
-    perspectiveTransform(r.corners,footprint,r.pageMatrix);
-    std::vector<Point> polygon;
-    for(Point2f p:footprint) {
-        if(!Rect2f(1,1,canvas.width-2,canvas.height-2).contains(p)) {
-            r.status="alignment";
-            r.reason="canvas";
-            return false;
-        }
-        polygon.emplace_back(p);
-    }
-    if(output.empty()) return true;
-    Mat aligned, border(canvas,CV_8U,Scalar(255));
-    fillConvexPoly(border,polygon,0);
-    warpPerspective(color,aligned,r.pageMatrix,canvas,INTER_LINEAR,BORDER_CONSTANT,Scalar::all(255));
-    color.release();
-    // Remove only dark desk pixels connected to the outside in a narrow
-    // perimeter band. Keep the full colour photo and all interior strokes.
-    Mat light,ring;
-    cvtColor(aligned,light,COLOR_BGR2GRAY);
-    dilate(border,ring,Mat::ones(69,69,CV_8U));
-    ring=(ring & (light<.66*percentile(light,.7))) | border;
-    floodFill(ring,{0,0},Scalar(128));
-    aligned.setTo(Scalar::all(255),ring==128);
-    if(!imwrite(output,aligned,{IMWRITE_JPEG_QUALITY,96})) return false;
-    if(!student) return true;
+static bool writeReading(const Mat& aligned, Result& r, const std::string& output,
+                         const std::vector<double>& starts) {
     const auto stem=output.substr(0,output.find_last_of('.'));
     Mat gray=readingCopy(aligned);
     if(!imwrite(stem+"-read.png",gray)) return false;
@@ -793,6 +775,36 @@ static bool render(Mat& color, Result& r, const std::string& output,
         r.regions.push_back(rect);
     }
     return true;
+}
+
+static bool render(Mat& color, Result& r, const std::string& output,
+                   const std::vector<double>& starts, bool student) {
+    Quad footprint;
+    perspectiveTransform(r.corners,footprint,r.pageMatrix);
+    std::vector<Point> polygon;
+    for(Point2f p:footprint) {
+        if(!Rect2f(1,1,canvas.width-2,canvas.height-2).contains(p)) {
+            r.status="alignment";
+            r.reason="canvas";
+            return false;
+        }
+        polygon.emplace_back(p);
+    }
+    if(output.empty()) return true;
+    Mat aligned, border(canvas,CV_8U,Scalar(255));
+    fillConvexPoly(border,polygon,0);
+    warpPerspective(color,aligned,r.pageMatrix,canvas,INTER_LINEAR,BORDER_CONSTANT,Scalar::all(255));
+    color.release();
+    // Remove only dark desk pixels connected to the outside in a narrow
+    // perimeter band. Keep the full colour photo and all interior strokes.
+    Mat light,ring;
+    cvtColor(aligned,light,COLOR_BGR2GRAY);
+    dilate(border,ring,Mat::ones(69,69,CV_8U));
+    ring=(ring & (light<.66*percentile(light,.7))) | border;
+    floodFill(ring,{0,0},Scalar(128));
+    aligned.setTo(Scalar::all(255),ring==128);
+    return imwrite(output,aligned,{IMWRITE_JPEG_QUALITY,96}) &&
+           (!student || writeReading(aligned,r,output,starts));
 }
 
 Result process(const std::string& path,const std::string& blank,const std::string& output,
@@ -853,6 +865,71 @@ Result process(const std::string& path,const std::string& blank,const std::strin
         if(!render(color,src.result,output,outputStarts,true) && src.result.status=="ok") return error;
     }
     return src.result;
+}
+
+Result processScanned(const std::string& path, const std::string& blank, const std::string& output,
+                      const std::vector<double>& starts, const std::vector<std::string>& otherBlanks) {
+    Result error;
+    error.status="file";
+    const Mat color=imread(path,IMREAD_COLOR);
+    if(color.empty()) return error;
+    Page source(color,{},true);
+    auto& result=source.result;
+    result.imageSize=color.size();
+    if(result.status!="ok") return result;
+
+    Mat mask(size,CV_8U,Scalar(255));
+    rectangle(mask,{0,0},{759,1059},Scalar(0),34);
+    const Mat reference=imread(blank,IMREAD_COLOR);
+    if(reference.empty()) { result.status="template"; return result; }
+    const Page expected(reference,mask,true);
+    if(expected.result.status!="ok") { result.status="template"; return result; }
+    match(source,expected,mask);
+    if(result.status!="ok") return result;
+
+    // A shared form layout can match several templates. Reject candidates
+    // when another page has comparable print overlap and feature support.
+    Page candidate=source;
+    for(const auto& other:otherBlanks) {
+        const Mat alternative=imread(other,IMREAD_COLOR);
+        if(alternative.empty()) { result.status="template"; return result; }
+        const Page otherPage(alternative,mask,true);
+        if(otherPage.result.status!="ok") continue;
+        candidate.result=Result{};
+        match(candidate,otherPage,mask);
+        const auto& alternate=candidate.result;
+        if(alternate.status=="ok" && alternate.overlap>=result.overlap-.015 &&
+           alternate.inliers>=.9*result.inliers) {
+            result.status="mismatch";
+            result.reason="pageOrder";
+            return result;
+        }
+    }
+
+    const Mat toCanvas=getPerspectiveTransform(expected.result.corners,
+        Quad{{0,0},{float(canvas.width-1),0},{float(canvas.width-1),float(canvas.height-1)},{0,float(canvas.height-1)}});
+    result.pageMatrix=toCanvas*result.matrix;
+    Quad answerArea;
+    perspectiveTransform(Quad{{.045f*canvas.width,.035f*canvas.height},
+        {.955f*canvas.width,.035f*canvas.height},{.955f*canvas.width,.985f*canvas.height},
+        {.045f*canvas.width,.985f*canvas.height}},answerArea,result.pageMatrix.inv());
+    const Rect2f bounds(0,0,color.cols,color.rows);
+    if(!std::all_of(answerArea.begin(),answerArea.end(),[&](Point2f p){return bounds.contains(p);})) {
+        result.status="alignment";
+        result.reason="answerArea";
+        return result;
+    }
+    if(output.empty()) return result;
+    Mat aligned;
+    warpPerspective(color,aligned,result.pageMatrix,canvas,INTER_LINEAR,BORDER_CONSTANT,Scalar::all(255));
+    if(!imwrite(output,aligned,{IMWRITE_JPEG_QUALITY,96}) || !writeReading(aligned,result,output,starts)) return error;
+    if(reference.size()!=canvas) {
+        Mat normalized;
+        resize(reference,normalized,canvas,0,0,INTER_LINEAR);
+        const auto stem=output.substr(0,output.find_last_of('.'));
+        if(!imwrite(stem+"-reference.jpg",normalized,{IMWRITE_JPEG_QUALITY,96})) return error;
+    }
+    return result;
 }
 
 std::string Result::json() const {

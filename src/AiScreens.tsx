@@ -8,7 +8,7 @@ export const gateway = NativeModules.AiGateway;
 export const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : 'İşlem tamamlanamadı.';
 
-const field = { padding: 12, borderRadius: 10, color: '#143735', backgroundColor: '#EFF5F2' };
+const field = s.field;
 
 function Choices<T extends string>({ options, value, onChange, labels }: {
   options: readonly T[]; value: T; onChange: (value: T) => void; labels?: Record<string,string>;
@@ -91,7 +91,7 @@ export function AiSettings({ back }: {back: () => void}) {
     finally { setBusy(false); }
   }
   return <>
-    <Header title="Yapay zekâ" tag="AYARLAR" back={back} />
+    <Header title="API Ayarları" back={back} />
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
       <View style={s.card} pointerEvents={busy || !ready ? 'none' : 'auto'}>
         <Text style={s.heading}>Sunucu bağlantısı</Text>
@@ -103,22 +103,25 @@ export function AiSettings({ back }: {back: () => void}) {
           placeholder={stored ? 'Erişim anahtarı kayıtlı' : 'API erişim anahtarı'} placeholderTextColor="#61807C" />
         {options('read','Okuma modeli')}
         {options('grade','Puanlama modeli')}
-        <Button label="Kaydet" onPress={() => void save()} />
         <Button label="Kaydet ve bağlantıyı test et" muted onPress={() => void save(true)} />
         {stored && <Button label="Erişim anahtarını sil" muted onPress={() => void save(false,true)} />}
       </View>
       {!!message && <Text style={s.body} accessibilityLiveRegion="polite">{message}</Text>}
     </ScrollView>
+    <View style={s.footer}>
+      <Button label="Kaydet" disabled={busy || !ready} onPress={() => void save()} />
+    </View>
   </>;
 }
 
-export function AnswerKey({ book, back, save }: {
-  book: Book; back: () => void; save: (key: Record<string,Rubric>) => void;
+export function AnswerKey({ book, back, mark, save }: {
+  book: Book; back: () => void; mark: () => void; save: (key: Record<string,Rubric>) => void;
 }) {
   const [values, setValues] = useState<Record<string,{answer:string; max:string}>>(() =>
     Object.fromEntries(Object.entries(book.answerKey || {}).map(([id,value]) =>
       [id,{answer:value.answer,max:String(value.max)}])));
   const [error,setError] = useState('');
+  const creating = !book.saved;
   const ids = book.pages.flatMap((page,i) => (page.starts || []).map((_,q) => questionId(i,q)));
   function update(id: string, field: 'answer' | 'max', value: string) {
     setValues(previous => ({
@@ -141,20 +144,25 @@ export function AnswerKey({ book, back, save }: {
     save(key);
   }
   return <>
-    <Header title="Cevap anahtarı" tag={book.title} back={back} />
+    <Header title="Cevap Anahtarı" step={creating ? '2 / 2' : undefined} back={back} />
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
       <Text style={s.body}>{ids.length
         ? 'Her soru için beklenen cevabı, varsa kısmi puan ölçütlerini ve tam puanı girin. Anahtarı boş sorular okunur ve öğretmen incelemesine bırakılır.'
-        : 'Soru eklemek için boş şablonu çekerken her soru başlığını işaretleyin.'}</Text>
+        : 'Boş sayfanın fotoğrafında her sorunun başladığı satıra dokunarak soru ekleyin.'}</Text>
+      {!ids.length && <Button muted label="Soruları işaretle" onPress={mark} />}
       {ids.map(id => <View key={id} style={s.card}>
         <Text style={s.heading}>{id}</Text>
-        <TextInput style={field} value={values[id]?.max || ''} onChangeText={v => update(id,'max',v)}
-          keyboardType="decimal-pad" placeholder="Tam puan" placeholderTextColor="#61807C" />
+        <Text style={s.body}>Beklenen cevap ve puan ölçütleri</Text>
         <TextInput style={field} value={values[id]?.answer || ''} onChangeText={v => update(id,'answer',v)}
-          multiline maxLength={8000} placeholder="Beklenen cevap ve puan ölçütleri" placeholderTextColor="#61807C" />
+          multiline maxLength={8000} accessibilityLabel={`${id} beklenen cevap ve puan ölçütleri`} />
+        <Text style={s.body}>Tam puan</Text>
+        <TextInput style={field} value={values[id]?.max || ''} onChangeText={v => update(id,'max',v)}
+          keyboardType="decimal-pad" accessibilityLabel={`${id} tam puan`} />
       </View>)}
       {!!error && <Text style={s.warn}>{error}</Text>}
-      {!!ids.length && <Button label="Cevap anahtarını kaydet" onPress={commit} />}
     </ScrollView>
+    {(creating || !!ids.length) && <View style={s.footer}>
+      <Button label={creating ? 'Sınavı Kaydet' : 'Cevap anahtarını kaydet'} onPress={commit} />
+    </View>}
   </>;
 }

@@ -1,8 +1,8 @@
 package com.examreader
 
 import android.app.Activity
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.SystemClock
@@ -29,14 +29,11 @@ import com.mrousavy.camera.react.CameraDevicesManager
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.ceil
-import kotlin.math.floor
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -46,13 +43,13 @@ import org.json.JSONObject
  */
 const val USE_MLKIT_DOCUMENT_SCANNER = true
 
-// Eski OpenCV C++ tarayıcı köprüsü — geri dönüş için korunuyor; Kotlin object olduğu için
-// USE_MLKIT_DOCUMENT_SCANNER = true iken çağrılmaz ve libscanner.so yüklenmez.
 private object Engine {
     init { System.loadLibrary("scanner") }
     external fun frame(plane: ByteBuffer, width: Int, height: Int, stride: Int,
                        stream: String, timestamp: Long, reference: String): String
     external fun check(path: String, blank: String, output: String, starts: DoubleArray): String
+    external fun checkScanned(path: String, blank: String, output: String,
+                              starts: DoubleArray, otherBlanks: Array<String>): String
 }
 
 private val previewWorker = Executors.newSingleThreadExecutor()
@@ -189,13 +186,57 @@ private class Scanner(private val context: ReactApplicationContext) : ReactConte
         "ok"
     }
 
-    /**
-     * Google ML Kit Document Scanner API (SCANNER_MODE_FULL + galeri içe aktarma + JPEG)
-     * başlatır ve temizlenmiş taranan sayfa URI'lerini ExamReader arşiv akışına bağlar.
-     */
+    private data class ScanTarget(val page: Int, val starts: DoubleArray)
+
     @ReactMethod
-    fun scanDocument(blank: String, starts: ReadableArray, pageLimit: Int, promise: Promise) {
+    fun cropQuestions(path: String, starts: ReadableArray, promise: Promise) {
         val rows = DoubleArray(starts.size()) { starts.getDouble(it) }
+        task(promise) {
+            val source = File(path).canonicalFile
+            require(source.path.startsWith(root.canonicalPath + "/"))
+            require(rows.isNotEmpty() && rows.all { it >= 0 && it < 1 } &&
+                rows.indices.drop(1).all { rows[it] > rows[it - 1] })
+            val bitmap = checkNotNull(BitmapFactory.decodeFile(source.path))
+            val folder = File(source.parentFile, UUID.randomUUID().toString())
+            try {
+                check(folder.mkdir())
+                val crops = rows.indices.map { i ->
+                    val top = ((rows[i] - .015).coerceAtLeast(0.0) * bitmap.height).toInt()
+                    val bottom = kotlin.math.ceil(((rows.getOrNull(i + 1) ?: 1.0) + .015)
+                        .coerceAtMost(1.0) * bitmap.height).toInt()
+                    val crop = Bitmap.createBitmap(bitmap, 0, top, bitmap.width, bottom - top)
+                    val file = File(folder, "aligned-q${i + 1}.jpg")
+                    try {
+                        file.outputStream().use { check(crop.compress(Bitmap.CompressFormat.JPEG, 92, it)) }
+                    } finally {
+                        if (crop !== bitmap) crop.recycle()
+                    }
+                    file.path
+                }
+                JSONArray(crops).toString()
+            } catch (e: Exception) {
+                folder.deleteRecursively()
+                throw e
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    @ReactMethod
+    fun scanDocument(targets: ReadableArray, blanks: ReadableArray, promise: Promise) {
+        val references = Array(blanks.size()) { blanks.getString(it).orEmpty() }
+        val slots = List(targets.size()) { i ->
+            val target = checkNotNull(targets.getMap(i))
+            val rows = checkNotNull(target.getArray("starts"))
+            ScanTarget(target.getInt("page"), DoubleArray(rows.size()) { rows.getDouble(it) })
+        }
+        if (slots.isEmpty() || (references.isEmpty() && slots.size != 1) ||
+            (references.isNotEmpty() && (references.any { it.isBlank() } || slots.any { it.page !in references.indices })) ||
+            slots.zipWithNext().any { (first, second) -> first.page >= second.page }) {
+            promise.reject("INVALID_TARGETS", "Tarama sayfaları sınav şablonuyla uyuşmuyor.")
+            return
+        }
         val activity = context.currentActivity as? MainActivity
         if (activity == null) {
             promise.reject("NO_ACTIVITY", "Tarayıcı başlatılamadı. Uygulama ekranı hazır değil.")
@@ -216,15 +257,14 @@ private class Scanner(private val context: ReactApplicationContext) : ReactConte
             return
         }
 
-        val optionsBuilder = GmsDocumentScannerOptions.Builder()
+        val options = GmsDocumentScannerOptions.Builder()
             .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
             .setGalleryImportAllowed(true)
             .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
-        if (pageLimit > 0) {
-            optionsBuilder.setPageLimit(pageLimit)
-        }
+            .setPageLimit(slots.size)
+            .build()
 
-        val scanner = GmsDocumentScanning.getClient(optionsBuilder.build())
+        val scanner = GmsDocumentScanning.getClient(options)
         scanner.getStartScanIntent(activity)
             .addOnSuccessListener { intentSender ->
                 activity.runOnUiThread {
@@ -248,26 +288,30 @@ private class Scanner(private val context: ReactApplicationContext) : ReactConte
                                 promise.reject("NO_PAGES", "Taranmış sayfa alınamadı. Lütfen tekrar deneyin.")
                                 return@launchDocumentScanner
                             }
+                            if (pages.size > slots.size) {
+                                scanInProgress.set(false)
+                                promise.reject("SCAN_FAILED", "Beklenenden fazla sayfa tarandı. Sayfa sırasını kontrol edin.")
+                                return@launchDocumentScanner
+                            }
 
                             worker.execute {
+                                val folders = mutableListOf<File>()
                                 try {
                                     root.mkdirs()
                                     val savedPages = JSONArray()
-                                    for (page in pages) {
-                                        savedPages.put(persistMlKitPage(page.imageUri, blank, rows))
+                                    for ((i, page) in pages.withIndex()) {
+                                        val folder = File(root, UUID.randomUUID().toString())
+                                        check(folder.mkdirs())
+                                        folders.add(folder)
+                                        savedPages.put(persistMlKitPage(page.imageUri, slots[i], references, folder))
                                     }
-                                    val primary = JSONObject(savedPages.getJSONObject(0).toString())
-                                    primary.put("pages", savedPages)
-                                    scanResult.pdf?.let { pdf ->
-                                        primary.put("pdfUri", pdf.uri.toString())
-                                        primary.put("pdfPageCount", pdf.pageCount)
-                                    }
-                                    promise.resolve(primary.toString())
-                                } catch (e: Exception) {
-                                    Log.e("MlKitScanner", "Failed to persist scanned page", e)
-                                    promise.reject("LOCAL_IO", "Taranan sayfa kaydedilemedi. Depolama alanını kontrol edin.")
-                                } finally {
                                     scanInProgress.set(false)
+                                    promise.resolve(JSONObject().put("pages", savedPages).toString())
+                                } catch (e: Exception) {
+                                    folders.forEach { it.deleteRecursively() }
+                                    scanInProgress.set(false)
+                                    Log.e("MlKitScanner", "Failed to persist scanned pages", e)
+                                    promise.reject("LOCAL_IO", "Taranan sayfalar kaydedilemedi. Depolama alanını kontrol edin.")
                                 }
                             }
                         }
@@ -316,103 +360,46 @@ private class Scanner(private val context: ReactApplicationContext) : ReactConte
                 "Belge tarayıcı başlatılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
     }
 
-    private fun persistMlKitPage(imageUri: Uri, blank: String, rows: DoubleArray): JSONObject {
-        val folder = File(root, UUID.randomUUID().toString())
-        check(folder.mkdirs())
+    private fun persistMlKitPage(
+        imageUri: Uri, target: ScanTarget, references: Array<String>, folder: File
+    ): JSONObject {
+        val started = SystemClock.elapsedRealtime()
         val original = File(folder, "original.jpg")
+        val digest = MessageDigest.getInstance("SHA-256")
         context.contentResolver.openInputStream(imageUri)?.use { input ->
-            FileOutputStream(original).use { output -> input.copyTo(output) }
+            val source = DigestInputStream(input, digest)
+            FileOutputStream(original).use { output -> source.copyTo(output) }
         } ?: throw IllegalStateException("Taranan görüntü akışı açılamadı.")
 
-        // ML Kit SCANNER_MODE_FULL çıktısı zaten köşe düzeltmesi, perspektif hizalama ve
-        // gölge/leke temizliği yapılmış temiz JPEG olduğu için doğrudan aligned.jpg olarak kaydedilir.
-        val aligned = File(folder, "aligned.jpg")
-        original.copyTo(aligned, overwrite = true)
-
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(aligned.path, bounds)
-        val width = max(0, bounds.outWidth)
-        val height = max(0, bounds.outHeight)
-        val identity = JSONArray(listOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0))
-
-        val result = JSONObject()
-            .put("status", "ok")
-            .put("reason", "")
-            .put("sourceUri", imageUri.toString())
-            .put("original", original.path)
-            .put("aligned", aligned.path)
-            .put("width", width)
-            .put("height", height)
-            .put("imageWidth", width)
-            .put("imageHeight", height)
-            .put("sharpness", 0.0)
-            .put("contrast", 0.0)
-            .put("matches", 0)
-            .put("inliers", 0)
-            .put("coverage", 1.0)
-            .put("overlap", 1.0)
-            .put("angle", 0.0)
-            .put("error90", 0.0)
-            .put("displacement", 0.0)
-            .put("matrix", identity)
-            .put("pageMatrix", identity)
-            .put("corners", JSONArray(listOf(0, 0, width, 0, width, height, 0, height)))
-            .put("regions", JSONArray())
-
-        if (blank.isNotEmpty()) {
-            val blankFile = File(blank)
-            val blankAligned = blankFile.parentFile?.let { File(it, "aligned.jpg") }
-            val reference = when {
-                blankAligned != null && blankAligned.isFile -> blankAligned
-                blankFile.isFile -> blankFile
-                else -> null
-            }
-            if (reference == null) {
-                result.put("status", "template")
-            } else {
-                result.put("reference", reference.path)
-                val reading = File(folder, "aligned-read.jpg")
-                aligned.copyTo(reading, overwrite = true)
-                result.put("reading", reading.path)
-
-                val crops = JSONArray()
-                val regions = JSONArray()
-                if (rows.isNotEmpty()) {
-                    val bitmap = BitmapFactory.decodeFile(aligned.path)
-                    if (bitmap != null) {
-                        try {
-                            val sorted = rows.filter { it.isFinite() && it >= 0.0 && it < 1.0 }.sorted()
-                            for (i in sorted.indices) {
-                                val yStart = sorted[i]
-                                val yNext = if (i + 1 < sorted.size) sorted[i + 1] else 1.0
-                                val top = max(0, floor(max(0.0, yStart - 0.015) * bitmap.height).toInt())
-                                val bottom = min(bitmap.height, ceil(min(1.0, yNext + 0.015) * bitmap.height).toInt())
-                                val cropHeight = bottom - top
-                                if (cropHeight <= 0) continue
-                                val cropBitmap = Bitmap.createBitmap(bitmap, 0, top, bitmap.width, cropHeight)
-                                try {
-                                    val cropFile = File(folder, "aligned-q${i + 1}.jpg")
-                                    FileOutputStream(cropFile).use { out ->
-                                        cropBitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
-                                    }
-                                    crops.put(cropFile.path)
-                                    val regTop = (top.toDouble() / bitmap.height * 2896.0).roundToInt()
-                                    val regHeight = (cropHeight.toDouble() / bitmap.height * 2896.0).roundToInt()
-                                    regions.put(JSONArray(listOf(0, regTop, 2048, regHeight)))
-                                } finally {
-                                    cropBitmap.recycle()
-                                }
-                            }
-                        } finally {
-                            bitmap.recycle()
-                        }
-                    }
+        val result = if (references.isEmpty()) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(original.path, bounds)
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                JSONObject().put("status", "ok").put("aligned", original.path)
+                    .put("width", bounds.outWidth).put("height", bounds.outHeight)
+            } else JSONObject().put("status", "file")
+        } else {
+            val blank = references[target.page]
+            val others = references.filterIndexed { index, _ -> index != target.page }.toTypedArray()
+            val aligned = File(folder, "aligned.jpg")
+            JSONObject(Engine.checkScanned(original.path, blank, aligned.path, target.starts, others)).apply {
+                if (optString("status") == "ok") {
+                    val adjusted = File(folder, "aligned-reference.jpg")
+                    put("aligned", aligned.path)
+                    put("reference", if (adjusted.isFile) adjusted.path else blank)
+                    put("reading", File(folder, "aligned-read.png").path)
+                    put("crops", JSONArray(target.starts.indices.map { File(folder, "aligned-q${it + 1}.png").path }))
+                    put("cropStarts", JSONArray(target.starts.toList()))
+                } else if (optString("status") in listOf("mismatch", "alignment", "detail", "template")) {
+                    put("status", "review")
+                    put("aligned", original.path)
                 }
-                result.put("crops", crops)
-                result.put("regions", regions)
             }
         }
-
+        result.put("page", target.page)
+            .put("original", original.path)
+            .put("contentId", android.util.Base64.encodeToString(digest.digest(), android.util.Base64.NO_WRAP))
+            .put("ms", SystemClock.elapsedRealtime() - started)
         File(folder, "result.json").writeText(result.toString())
         return result
     }

@@ -8,3 +8,4 @@ local.properties
 *.apk
 __pycache__/
 pilot/
+/cloudflared.exe

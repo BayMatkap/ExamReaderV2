@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Stability, project, visible, addAttempt, decide, stats, markRow } from '../src/model.ts';
+import { Stability, project, visible, addAttempt, addStudentScan, canReviewScan, cropsMatch, decide, reviewExistingScan, stats, markRow, studentPages, studentReady } from '../src/model.ts';
 
 const template = { id: 'T', saved: true, pages: [{}, {}] };
 const book = { template: 'T', saved: false, pages: [], history: [] };
@@ -48,6 +48,64 @@ test('marked starts persist and incomplete modern scans cannot advance', () => {
   for (const bad of [{crops: ['1']}, {pageMatrix: []}, {reference: ''}, {status: 'alignment'}]) {
     assert.equal(addAttempt(book, {...good, ...bad}, t).history[0].decision, 'rejected');
   }
+});
+
+const blankExam = { ...template, pages: [{ starts: [.2] }, { starts: [.3, .6] }] };
+const scan = (page, changes = {}) => ({
+  ...shot(page), original: `original-${page}`, aligned: `aligned-${page}`, contentId: `image-${page}`,
+  pageMatrix: Array(9).fill(1), reference: `blank-${page}`, reading: `reading-${page}`,
+  crops: blankExam.pages[page].starts.map((_, q) => `crop-${page}-${q}`), ...changes,
+});
+
+test('a saved ML Kit rejection can be reviewed without another scan', () => {
+  const failed = scan(0, { status: 'alignment', preview: 'mlkit', aligned: undefined, crops: undefined });
+  const rejected = addStudentScan(book, [failed, scan(1)], [0, 1], blankExam);
+  const partial = decide(rejected, 'accepted');
+  assert.equal(canReviewScan(partial.history[0]), true);
+  assert.equal(canReviewScan({ ...failed, reason: 'duplicate' }), false);
+  const review = addStudentScan(partial, [reviewExistingScan(failed)], [0], blankExam);
+  assert.equal(studentReady(review, blankExam), false);
+  const approved = decide(review, 'accepted');
+  assert.equal(approved.pages[0].aligned, failed.original);
+  assert.equal(studentReady(approved, blankExam), true);
+  assert.equal(cropsMatch({ crops: ['crop'], cropStarts: [.2] }, [.3]), false);
+});
+
+test('all results from one scan survive reload and require individual approval', () => {
+  let work = addStudentScan(book, [scan(0), scan(1)], [0, 1], blankExam);
+  assert.deepEqual(work.history.map(attempt => attempt.decision), ['pending', 'pending']);
+  assert.deepEqual(work.pages, []);
+  work = decide(JSON.parse(JSON.stringify(work)), 'accepted');
+  assert.equal(studentReady(work, blankExam), false);
+  work = decide(work, 'accepted');
+  assert.deepEqual(work.pages.map(page => page.crops), [['crop-0-0'], ['crop-1-0', 'crop-1-1']]);
+  assert.equal(studentReady(work, blankExam), true);
+});
+
+test('short, rejected and duplicate scans require recovery before completion', () => {
+  const short = decide(addStudentScan(book, [scan(0)], [0, 1], blankExam), 'accepted');
+  assert.equal(studentReady(short, blankExam), false);
+  assert.deepEqual(studentPages(short, blankExam).filter(page => !page.ready).map(page => page.page), [1]);
+  const duplicate = addStudentScan(short, [scan(1, { contentId: 'image-0' })], [1], blankExam);
+  assert.equal(duplicate.history.at(-1).reason, 'duplicate');
+  assert.equal(studentReady(duplicate, blankExam), false);
+  assert.throws(() => addStudentScan(book, [scan(1), scan(0)], [0, 1], blankExam));
+
+  const rejected = addStudentScan(book, [scan(0, { status: 'mismatch' }), scan(1)], [0, 1], blankExam);
+  const outOfOrderApproval = decide(rejected, 'accepted');
+  assert.deepEqual(outOfOrderApproval.pages.map(page => page.page), [1]);
+  assert.equal(studentReady(outOfOrderApproval, blankExam), false);
+  const repaired = decide(addStudentScan(outOfOrderApproval, [scan(0)], [0], blankExam), 'accepted');
+  assert.equal(studentReady(repaired, blankExam), true);
+
+  const replacement = addStudentScan({ ...repaired, saved: true }, [scan(0, { original: 'new' })], [0], blankExam);
+  assert.equal(replacement.pages[0].original, 'original-0');
+  const refused = decide(replacement, 'incorrect');
+  assert.equal(refused.pages[0].original, 'original-0');
+  assert.equal(studentReady(refused, blankExam), false);
+  const accepted = decide(replacement, 'accepted');
+  assert.equal(accepted.pages[0].original, 'new');
+  assert.equal(studentReady(accepted, blankExam), true);
 });
 test('stability requires consecutive good frames and fires once', () => {
   const s = new Stability();

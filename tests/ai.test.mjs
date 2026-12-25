@@ -10,6 +10,9 @@ test('only accepted, complete crops from the marked template enter the AI queue'
     assert.throws(() => questionsFor([{...page,...change}],template));
   assert.throws(() => questionsFor([],template));
   assert.throws(() => questionsFor([page],[{starts:[]}]));
+  const manual = {...page,status:'review',pageMatrix:undefined};
+  assert.deepEqual(questionsFor([manual],template),[{id:'S1·1',source:'q1'}]);
+  assert.throws(() => questionsFor([{...manual,decision:'pending'}],template));
 });
 test('scores are bounded by the answer key and review results have no score', () => {
   assert.equal(scoreProposal(4.5,5,false),4.5);
